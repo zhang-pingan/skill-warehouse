@@ -102,6 +102,13 @@ export async function pruneInactiveHistory(ledger, { system, keep, unknown = new
   const ftsRows = new Map(db.prepare('SELECT rowid,evidence_id FROM evidence_fts').all().map(row => [row.evidence_id, row.rowid]))
   db.exec('CREATE TEMP TABLE IF NOT EXISTS history_prune_evidence(id TEXT PRIMARY KEY); CREATE TEMP TABLE IF NOT EXISTS history_prune_sources(id TEXT PRIMARY KEY); CREATE TEMP TABLE IF NOT EXISTS history_prune_blobs(id TEXT PRIMARY KEY);')
   const summary = { sessions: 0, evidence: 0, tasks: 0, retainedAuditEvidence: 0 }
+  const removeUnusedSession = session => {
+    if (system === 'codex' && ['app_server_thread', 'app_server_turn'].includes(session.source_kind)) return
+    if (system === 'dsh' && db.prepare('SELECT 1 FROM main_session_binding WHERE singleton=1 AND session_id=?').get(session.external_id)) return
+    if (hasReferences(db, sessionRefs, session.session_ref_id)) return
+    db.prepare('DELETE FROM session_refs WHERE session_ref_id=?').run(session.session_ref_id)
+    summary.sessions += 1
+  }
   const sessions = db.prepare('SELECT * FROM session_refs WHERE system=?').all(system)
   for (const session of sessions) {
     await checkpoint()
@@ -110,7 +117,10 @@ export async function pruneInactiveHistory(ledger, { system, keep, unknown = new
     const uri = `dsh://session/${session.external_id}`
     const records = db.prepare(`SELECT source_record_id,source_uri,source_kind FROM source_records WHERE source_system=? AND source_kind IN (${kinds.map(() => '?').join(',')}) AND ${system === 'codex' ? 'external_id=?' : 'source_uri=?'}`)
       .all(system, ...kinds, system === 'codex' ? session.external_id : uri)
-    if (!task && !records.length) continue
+    if (!task && !records.length) {
+      if (system === 'codex') removeUnusedSession(session)
+      continue
+    }
     ledger.database.transaction(() => {
       db.exec('DELETE FROM history_prune_evidence; DELETE FROM history_prune_sources; DELETE FROM history_prune_blobs;')
       for (const record of records) db.prepare('INSERT OR IGNORE INTO history_prune_sources VALUES(?)').run(record.source_record_id)
@@ -151,11 +161,7 @@ export async function pruneInactiveHistory(ledger, { system, keep, unknown = new
           summary.tasks += 1
         }
       }
-      const isMainSession = system === 'dsh' && db.prepare('SELECT 1 FROM main_session_binding WHERE singleton=1 AND session_id=?').get(session.external_id)
-      if (!isMainSession && !hasReferences(db, sessionRefs, session.session_ref_id)) {
-        db.prepare('DELETE FROM session_refs WHERE session_ref_id=?').run(session.session_ref_id)
-        summary.sessions += 1
-      }
+      removeUnusedSession(session)
       if (system === 'dsh') db.prepare("DELETE FROM import_cursors WHERE importer_id='dsh-session-persistence' AND source_uri=?").run(uri)
       else {
         for (const record of records) if (record.source_kind === 'rollout_item') db.prepare("DELETE FROM import_cursors WHERE importer_id='codex-rollout' AND source_uri=?").run(record.source_uri)
@@ -172,8 +178,7 @@ export async function pruneInactiveHistory(ledger, { system, keep, unknown = new
  * @returns counts of removed mirror rows and retained audit evidence.
  */
 export async function clearCodexHistory(ledger, { checkpoint = async () => {} } = {}) {
-  const sessions = ledger.db.prepare("SELECT external_id FROM session_refs WHERE system='codex'").all()
-  ledger.database.clearManagedBackups()
+  await checkpoint()
   ledger.database.transaction(() => {
     ledger.db.exec("DELETE FROM session_tasks WHERE session_ref_id IN (SELECT session_ref_id FROM session_refs WHERE system='codex'); DELETE FROM history_messages WHERE session_ref_id IN (SELECT session_ref_id FROM session_refs WHERE system='codex'); DELETE FROM history_sessions WHERE session_ref_id IN (SELECT session_ref_id FROM session_refs WHERE system='codex');")
   })
@@ -186,9 +191,9 @@ export async function clearCodexHistory(ledger, { checkpoint = async () => {} } 
     checkpoint,
   })
   ledger.database.transaction(() => {
-    ledger.db.prepare("DELETE FROM import_cursors WHERE importer_id IN ('codex-session-index','codex-rollout')").run()
-    const removeEligibility = ledger.db.prepare("DELETE FROM import_cursors WHERE importer_id='recent-history-eligibility' AND source_uri=? AND NOT EXISTS (SELECT 1 FROM session_refs WHERE system='codex' AND external_id=?)")
-    for (const { external_id: externalId } of sessions) removeEligibility.run(`codex:${externalId}`, externalId)
+    ledger.db.exec("DELETE FROM import_cursors WHERE importer_id IN ('codex-session-index','codex-rollout','history-activity/codex')")
+    ledger.db.exec(`DELETE FROM import_cursors WHERE importer_id='recent-history-eligibility' AND source_uri LIKE 'codex:%'
+      AND NOT EXISTS (SELECT 1 FROM session_refs WHERE system='codex' AND external_id=substr(import_cursors.source_uri, 7))`)
   })
   return summary
 }

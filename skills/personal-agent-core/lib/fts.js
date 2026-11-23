@@ -5,6 +5,14 @@ const queryNoise = new Set([
   'show', 'look', 'up', 'me', 'for', 'which', 'what',
 ])
 
+const substringTerm = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
+const wordPattern = /[\p{L}\p{N}_]+/gu
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const previewLimit = 240
+
+/** Normalize complete task labels for equality without changing their punctuation. */
+export const normalizeTaskLabel = value => String(value ?? '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
+
 export function searchTerms(input) {
   const text = String(input ?? '').normalize('NFKC')
   const words = text.match(/[\p{L}\p{N}_]+/gu) ?? []
@@ -59,14 +67,109 @@ export function retrievalInfo(query, matched, filters = {}, match = null) {
 /** Return normalized terms present in one eligible text fragment. */
 export function matchedSearchTerms(text, terms) {
   const value = String(text ?? '').normalize('NFKC').toLocaleLowerCase()
-  const words = new Set(value.match(/[\p{L}\p{N}_]+/gu) ?? [])
+  const words = new Set(value.match(wordPattern) ?? [])
   return terms.filter(term => {
     const normalized = term.toLocaleLowerCase()
-    return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(normalized) ? value.includes(normalized) : words.has(normalized)
+    return substringTerm.test(normalized) ? value.includes(normalized) : words.has(normalized)
   })
 }
 
 /** Require every normalized query term in one text fragment. */
 export function matchesSearchTerms(text, terms) {
   return terms.length > 0 && matchedSearchTerms(text, terms).length === terms.length
+}
+
+/** Compile alternative strict term groups for one pass over each history record. */
+export function compileSearchTermGroups(groups) {
+  const compiled = groups.map(group => group.map(term => ({
+    word: term.toLocaleLowerCase(),
+    substring: substringTerm.test(term),
+  })))
+  return text => {
+    const value = String(text ?? '').normalize('NFKC').toLocaleLowerCase()
+    let words
+    return compiled.some(group => group.length && group.every(term => value.includes(term.word))
+      && group.every(term => term.substring || (words ??= new Set(value.match(wordPattern) ?? [])).has(term.word)))
+  }
+}
+
+function normalizedSpans(text, terms) {
+  const canonical = text.normalize('NFKC')
+  const normalized = canonical.toLocaleLowerCase()
+  const normalizedTerms = new Set(terms.map(term => term.toLocaleLowerCase()))
+  const spans = []
+  for (const word of normalized.matchAll(wordPattern)) {
+    if (normalizedTerms.has(word[0]) && !substringTerm.test(word[0])) {
+      spans.push({ term: word[0], start: word.index, end: word.index + word[0].length })
+    }
+  }
+  for (const term of normalizedTerms) {
+    if (!substringTerm.test(term)) continue
+    for (let start = normalized.indexOf(term); start !== -1; start = normalized.indexOf(term, start + 1)) {
+      spans.push({ term, start, end: start + term.length })
+    }
+  }
+  if (!spans.length || canonical === text && normalized.length === text.length) return spans
+
+  // Map only matched offsets back to whole source graphemes before slicing.
+  const positions = spans.flatMap(span => [
+    { span, key: 'start', offset: span.start }, { span, key: 'end', offset: span.end - 1 },
+  ]).sort((a, b) => a.offset - b.offset)
+  let normalizedEnd = 0
+  let next = 0
+  for (const { segment, index } of graphemes.segment(text)) {
+    normalizedEnd += segment.normalize('NFKC').toLocaleLowerCase().length
+    while (next < positions.length && positions[next].offset < normalizedEnd) {
+      const { span, key } = positions[next++]
+      span[key] = key === 'start' ? index : index + segment.length
+    }
+  }
+  return normalizedEnd === normalized.length ? spans : []
+}
+
+function previewStart(spans, width, lastStart) {
+  // Each occurrence contributes its term for every window that contains the full occurrence.
+  const events = []
+  for (const { term, start, end } of spans) {
+    const first = Math.max(0, end - width)
+    const last = Math.min(start, lastStart)
+    if (first <= last) events.push({ at: first, term, delta: 1 }, { at: last + 1, term, delta: -1 })
+  }
+  events.sort((a, b) => a.at - b.at)
+  const active = new Map()
+  let best = { count: 0, first: 0, last: 0 }
+  for (let i = 0; i < events.length;) {
+    const at = events[i].at
+    do {
+      const { term, delta } = events[i++]
+      const count = (active.get(term) ?? 0) + delta
+      if (count) active.set(term, count)
+      else active.delete(term)
+    } while (events[i]?.at === at)
+    if (active.size > best.count) best = { count: active.size, first: at, last: events[i].at - 1 }
+    else if (active.size === best.count && at === best.last + 1) best.last = events[i].at - 1
+  }
+  if (!best.count) return 0
+  let anchor = Infinity
+  for (const { start, end } of spans) {
+    if (start >= best.first && end <= best.first + width) anchor = Math.min(anchor, start)
+  }
+  return Math.max(best.first, Math.min(best.last, anchor - 64))
+}
+
+/** Return one bounded, verbatim source excerpt around the largest group of matching terms. */
+export function historyMatchPreview(text, termGroups) {
+  if (text.length <= previewLimit) return text
+  const spans = normalizedSpans(text, [...new Set(termGroups.flat())])
+  const width = previewLimit - 2
+  let start = spans.length ? previewStart(spans, width, text.length - width) : 0
+  // Keep both halves of a Unicode surrogate pair on the same side of a cut.
+  const lowSurrogate = at => /[\uDC00-\uDFFF]/u.test(text[at] ?? '')
+  if (lowSurrogate(start)) start++
+  let end = Math.min(text.length, start + previewLimit - Number(start > 0))
+  if (end < text.length) {
+    end--
+    if (lowSurrogate(end)) end--
+  }
+  return `${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
 }

@@ -1,6 +1,25 @@
 import { normalizeWorkspaceRoots } from './worker-workspace.js'
 import { WECHAT_DEFAULTS, validateWechatSetting } from './wechat-config.js'
 import { WORKER_PRIORITIES } from './worker-policy.js'
+
+const analysisPolicyKeys = ['memoryExtractionModelPolicy', 'taskAssociationModelPolicy']
+
+/** Expand legacy shared settings once, giving explicit per-feature values precedence. */
+export function migrateSharedAnalysisSettings(input) {
+  const settings = { ...input }
+  const aliases = {
+    backgroundModelPolicy: analysisPolicyKeys,
+    analysisBudgetMs: ['taskAssociationBudgetMs'],
+    analysisInputChars: ['memoryExtractionInputChars', 'taskAssociationInputChars', 'workerEvidenceInputChars'],
+    analysisOutputChars: ['memoryExtractionOutputChars', 'taskAssociationOutputChars', 'workerResultOutputChars'],
+  }
+  for (const [oldKey, newKeys] of Object.entries(aliases)) {
+    if (!Object.hasOwn(settings, oldKey)) continue
+    for (const key of newKeys) if (!Object.hasOwn(settings, key)) settings[key] = settings[oldKey]
+    delete settings[oldKey]
+  }
+  return settings
+}
 /** Runtime-editable preferences for background work and history import. */
 
 export const RUNTIME_SETTING_KEYS = Object.freeze([
@@ -8,13 +27,12 @@ export const RUNTIME_SETTING_KEYS = Object.freeze([
   'mainSessionTitle',
   'defaultLanguage',
   'hotHistoryDays',
-  'candidateReviewDays',
   'archiveCapacityBytes',
   'leaseTtlMs',
   'workerHeartbeatMs',
   'workerHeartbeatEnabled',
   'routeAmbiguityGap',
-  'backgroundModelPolicy',
+  ...analysisPolicyKeys,
   'defaultWorkerPriority',
   'allowedWorkspaceRoots',
   'workerModelPolicies',
@@ -23,20 +41,26 @@ export const RUNTIME_SETTING_KEYS = Object.freeze([
   'modelPolicies',
   'semanticRoutingEnabled',
   'memoryExtractionEnabled',
+  'memorySearchIncludeCandidates',
   'memoryExtractionIntervalMs',
   'memoryExtractionBatchSize',
   'memoryExtractionRetryLimit',
   'memoryExtractionBudgetMs',
   'cleanupEnabled',
   'cleanupIntervalMs',
-  'analysisBudgetMs',
-  'analysisInputChars',
-  'analysisOutputChars',
+  'taskAssociationBudgetMs',
+  'taskAssociationInputChars',
+  'taskAssociationOutputChars',
+  'memoryExtractionInputChars',
+  'memoryExtractionOutputChars',
+  'workerEvidenceInputChars',
+  'workerResultOutputChars',
   'historySyncEnabled',
   'historyStartupSyncEnabled',
   'historyPeriodicSyncEnabled',
   'dshWorkerEnabled',
   'codexWorkerEnabled',
+  'codexHistoryEnabled',
   'dshWorkerPresets',
   'workerBudgetMs',
   'routeResumeThreshold',
@@ -59,10 +83,13 @@ export const RUNTIME_SETTING_KEYS = Object.freeze([
 
 const ranges = Object.freeze({
   routeCandidateLimit: [1, 200],
-  hotHistoryDays: [1, 36500], candidateReviewDays: [1, 36500], archiveCapacityBytes: [1048576, 1099511627776],
+  hotHistoryDays: [1, 36500], archiveCapacityBytes: [1048576, 1099511627776],
   leaseTtlMs: [1000, 3600000], workerHeartbeatMs: [100, 1800000],
   memoryExtractionIntervalMs: [1000, 604800000], memoryExtractionBatchSize: [1, 200], memoryExtractionRetryLimit: [1, 20], memoryExtractionBudgetMs: [1, 3600000],
-  cleanupIntervalMs: [60000, 31536000000], analysisBudgetMs: [1, 3600000], analysisInputChars: [1000, 1000000], analysisOutputChars: [1000, 100000],
+  cleanupIntervalMs: [60000, 31536000000], taskAssociationBudgetMs: [1, 3600000],
+  taskAssociationInputChars: [1000, 1000000], taskAssociationOutputChars: [1000, 100000],
+  memoryExtractionInputChars: [1000, 1000000], memoryExtractionOutputChars: [1000, 100000],
+  workerEvidenceInputChars: [1000, 1000000], workerResultOutputChars: [1000, 100000],
   importIntervalMs: [60_000, 24 * 60 * 60_000],
   inboxRetryIntervalMs: [5_000, 60 * 60_000],
   inboxBatchSize: [1, 1000], inboxRetryLimit: [1, 20], inboxRetryBudgetMs: [1, 60_000],
@@ -90,13 +117,13 @@ export function defaultRuntimeSettings(config) {
     mainSessionTitle: config.mainSessionTitle,
     defaultLanguage: config.defaultLanguage,
     hotHistoryDays: config.hotHistoryDays,
-    candidateReviewDays: config.candidateReviewDays,
     archiveCapacityBytes: config.archiveCapacityBytes,
     leaseTtlMs: config.leaseTtlMs,
     workerHeartbeatMs: config.workerHeartbeatMs,
     workerHeartbeatEnabled: config.workerHeartbeatEnabled,
     routeAmbiguityGap: config.routeAmbiguityGap,
-    backgroundModelPolicy: config.backgroundModelPolicy,
+    memoryExtractionModelPolicy: config.memoryExtractionModelPolicy,
+    taskAssociationModelPolicy: config.taskAssociationModelPolicy,
     defaultWorkerPriority: config.defaultWorkerPriority,
     allowedWorkspaceRoots: [...(config.allowedWorkspaceRoots ?? [])],
     workerModelPolicies: config.workerModelPolicies,
@@ -105,21 +132,27 @@ export function defaultRuntimeSettings(config) {
     modelPolicies: config.modelPolicies,
     semanticRoutingEnabled: config.semanticRoutingEnabled,
     memoryExtractionEnabled: config.memoryExtractionEnabled,
+    memorySearchIncludeCandidates: config.memorySearchIncludeCandidates,
     memoryExtractionIntervalMs: config.memoryExtractionIntervalMs,
     memoryExtractionBatchSize: config.memoryExtractionBatchSize,
     memoryExtractionRetryLimit: config.memoryExtractionRetryLimit,
     memoryExtractionBudgetMs: config.memoryExtractionBudgetMs,
     cleanupEnabled: config.cleanupEnabled,
     cleanupIntervalMs: config.cleanupIntervalMs,
-    analysisBudgetMs: config.analysisBudgetMs,
-    analysisInputChars: config.analysisInputChars,
-    analysisOutputChars: config.analysisOutputChars,
+    taskAssociationBudgetMs: config.taskAssociationBudgetMs,
+    taskAssociationInputChars: config.taskAssociationInputChars,
+    taskAssociationOutputChars: config.taskAssociationOutputChars,
+    memoryExtractionInputChars: config.memoryExtractionInputChars,
+    memoryExtractionOutputChars: config.memoryExtractionOutputChars,
+    workerEvidenceInputChars: config.workerEvidenceInputChars,
+    workerResultOutputChars: config.workerResultOutputChars,
 
     historySyncEnabled: config.historyRead,
     historyStartupSyncEnabled: config.historyRead,
     historyPeriodicSyncEnabled: config.historyRead,
     dshWorkerEnabled: config.dshWorkerEnabled,
     codexWorkerEnabled: config.codexWorkerEnabled,
+    codexHistoryEnabled: config.codexHistoryEnabled,
     dshWorkerPresets: [...config.dshWorkerPresets],
     workerBudgetMs: config.workerBudgetMs,
     routeResumeThreshold: config.routeResumeThreshold,
@@ -169,8 +202,8 @@ export function resolveRuntimeSettings(input, base) {
       if (!['zh-CN', 'en'].includes(value[key])) throw new TypeError('defaultLanguage must be zh-CN or en')
       continue
     }
-    if (key === 'backgroundModelPolicy') {
-      if (value[key] !== null && typeof value[key] !== 'string') throw new TypeError('backgroundModelPolicy must be a model policy name or null')
+    if (analysisPolicyKeys.includes(key)) {
+      if (value[key] !== null && typeof value[key] !== 'string') throw new TypeError(`${key} must be a model policy name or null`)
       continue
     }
     if (key === 'defaultWorkerPriority') {
@@ -204,7 +237,7 @@ export function resolveRuntimeSettings(input, base) {
       if (!Number.isFinite(value[key]) || value[key] < 0 || value[key] > 1) throw new TypeError(`${key} must be from 0 to 1`)
       continue
     }
-    if (key.endsWith('Enabled')) {
+    if (key.endsWith('Enabled') || key === 'memorySearchIncludeCandidates') {
       if (typeof value[key] !== 'boolean') throw new TypeError(`${key} must be a boolean`)
       continue
     }
@@ -217,7 +250,9 @@ export function resolveRuntimeSettings(input, base) {
   if (selected.worker === 'codex' && !value.codexWorkerEnabled) throw new TypeError('Codex must be enabled before selecting its default priority')
   if (selected.agentPreset && !value.dshWorkerPresets.includes(selected.agentPreset)) throw new TypeError('Default worker preset must be included in dshWorkerPresets')
   if (value.workerHeartbeatMs * 2 >= value.leaseTtlMs) throw new TypeError('workerHeartbeatMs must be less than half of leaseTtlMs')
-  if (value.backgroundModelPolicy && value.modelPolicies[value.backgroundModelPolicy]?.worker !== 'dsh_subagent') throw new TypeError('Background analysis requires a configured DSH model policy')
+  for (const key of analysisPolicyKeys) {
+    if (value[key] && value.modelPolicies[value[key]]?.worker !== 'dsh_subagent') throw new TypeError(`${key} requires a configured DSH model policy`)
+  }
   for (const [priority, name] of Object.entries(value.workerModelPolicies)) {
     if (name && value.modelPolicies[name]?.worker !== WORKER_PRIORITIES[priority].worker) throw new TypeError('Worker model policy is missing or incompatible')
   }

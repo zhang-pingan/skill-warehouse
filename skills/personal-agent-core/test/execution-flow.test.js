@@ -172,15 +172,121 @@ test('an uncertain older result does not block delivery of a later result',async
 })
 
 test('incomplete semantic classification cannot turn existing work into a new worker',async t=>{
-  const {service}=await fixture(t,{semanticRoutingEnabled:true})
+  const {service}=await fixture(t,{
+    semanticRoutingEnabled:true,
+    modelPolicies:{
+      extraction:{worker:'dsh_subagent',provider:'fixture',model:'extraction'},
+      association:{worker:'dsh_subagent',provider:'fixture',model:'association',effort:'low'},
+    },
+    memoryExtractionModelPolicy:'extraction',
+    taskAssociationModelPolicy:'association',
+    memoryExtractionInputChars:64000,
+    taskAssociationInputChars:18000,
+    taskAssociationOutputChars:2000,
+  })
   const task=service.ledger.createTask({objective:'Existing project work',acceptance:['Verify']})
   service.context={sessionController:{},subagents:{startActivation(){throw new Error('Must not dispatch')}}}
   for(const candidates of [[],[{candidateId:task.taskId,compatible:true,confidence:2,reason:'Invalid'}]]){
-    service.analysisRuns.run=async()=>({value:{candidates}})
+    service.analysisRuns.run=async options=>{
+      assert.deepEqual(options.selection,{provider:'fixture',model:'association',reasoningEffort:'low'})
+      assert.equal(options.maxInputChars,18000)
+      assert.equal(options.maxOutputChars,2000)
+      return {value:{candidates}}
+    }
     await assert.rejects(service.executeObjective({objective:'Continue the project',requestId:JSON.stringify(candidates),mutatesWorkspace:false}),{code:'EXECUTION_ASSOCIATION_INVALID'})
   }
   assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n,0)
   assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,1)
+})
+
+test('two named alternatives can require clarification below the continuation threshold', async t => {
+  const { service, root } = await fixture(t, { semanticRoutingEnabled: true })
+  const projectId = service.ledger.upsertProject({ name: 'Current project', canonicalPath: root }).projectId
+  const a = await history(service, 'codex', 'budget', root, '费用币种规则')
+  const b = await history(service, 'codex', 'timesheet', root, '工时台账规则')
+  const other = await history(service, 'codex', 'other-project', path.join(root, 'other'), '工时台账规则')
+  const unrelated = await history(service, 'codex', 'unrelated', root, '采购进度')
+  const aId = a.session_task_id
+  const bId = b.session_task_id
+  const calls = adapter(service, root)
+  service.context = { sessionController: {} }
+  const objective = '继续“费用币种规则”还是“工时台账规则”，我还没选。'
+  const common = { objective, projectId, intent: 'continue' }
+  let classifierCalls = 0
+  const classify = (taskSelection, assessments = new Map([[aId, 0.50], [bId, 0.50]])) => {
+    service.analysisRuns.run = async ({ input }) => {
+      classifierCalls++
+      assert.deepEqual(input.namedAlternatives, [
+        { name: '费用币种规则', candidateIds: [aId] }, { name: '工时台账规则', candidateIds: [bId] },
+      ])
+      assert.ok(input.candidates.every(row => row.candidateId !== other.session_task_id))
+      return { sessionId: 'fixture-analysis', value: { taskSelection, candidates: input.candidates.map(({ candidateId }) => ({
+        candidateId, compatible: assessments.has(candidateId), confidence: assessments.get(candidateId) ?? 0.1, reason: 'Fixture',
+      })) } }
+    }
+  }
+
+  classify({ kind: 'needs_clarification', candidateIds: [bId, aId] })
+  for (const action of ['route', 'execute']) {
+    const result = await service.operate({ ...common, action })
+    assert.equal(result.clarificationRequired, true)
+    assert.deepEqual(result.candidates.map(row => [row.candidateId, row.title, row.score]), [
+      [aId, '费用币种规则', 0.5], [bId, '工时台账规则', 0.5],
+    ])
+  }
+  const partial = await service.operate({ ...common, action: 'route', limit: 2 })
+  assert.equal(partial.coverage.truncated, true)
+  assert.equal(partial.clarificationRequired, true)
+  const invalidSelections = [undefined, { kind: 'needs_clarification', candidateIds: [aId] },
+    { kind: 'needs_clarification', candidateIds: [aId, aId] },
+    { kind: 'needs_clarification', candidateIds: [aId, other.session_task_id] },
+    { kind: 'needs_clarification', candidateIds: [aId, unrelated.session_task_id] },
+    { kind: 'use_scoring', candidateIds: [aId] }]
+  for (const taskSelection of invalidSelections) {
+    classify(taskSelection, new Map([[aId, 0.99], [bId, 0.50], [unrelated.session_task_id, 0.30]]))
+    const result = await service.operate({ ...common, action: 'execute' })
+    assert.equal(result.code, 'EXECUTION_ASSOCIATION_INVALID')
+    assert.equal(result.blocked, true)
+  }
+  classify({ kind: 'needs_clarification', candidateIds: [aId, bId] }, new Map([[aId, 0.99]]))
+  assert.equal((await service.operate({ ...common, action: 'execute' })).code, 'EXECUTION_ASSOCIATION_INVALID')
+
+  classify({ kind: 'multiple_requested', candidateIds: [aId, bId] })
+  const both = await service.operate({ ...common, objective: '继续“费用币种规则”和“工时台账规则”两项。', action: 'execute' })
+  assert.equal(both.code, 'EXECUTION_MULTIPLE_TARGETS')
+  assert.deepEqual(both.candidates.map(row => row.candidateId), [aId, bId])
+  assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n, 0)
+  assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 0)
+  assert.deepEqual(calls, [])
+
+  const selected = { ...common, objective: '继续“费用币种规则”，“工时台账规则”先放着。', action: 'route' }
+  classify({ kind: 'use_scoring', candidateIds: [] }, new Map([[aId, 0.85]]))
+  assert.equal((await service.operate(selected)).code, 'EXECUTION_TARGET_NOT_FOUND')
+  classify({ kind: 'use_scoring', candidateIds: [] }, new Map([[aId, 0.86]]))
+  assert.equal((await service.operate(selected)).target.sessionId, 'budget')
+  const previousCalls = classifierCalls
+  assert.equal((await service.operate({ ...common, action: 'route', sessionTaskId: bId })).target.sessionId, 'timesheet')
+  assert.equal(classifierCalls, previousCalls)
+
+  service.analysisRuns.run = async ({ input }) => {
+    assert.equal(input.namedAlternatives, undefined)
+    return { sessionId: 'new-task-analysis', value: { candidates: input.candidates.map(({ candidateId }) => ({
+      candidateId, compatible: false, confidence: 0.1, reason: 'New task',
+    })) } }
+  }
+  service.context.subagents = { startActivation() { throw new Error('Must not dispatch from route') } }
+  assert.equal((await service.operate({ ...common, action: 'route', intent: 'new' })).policy.worker, 'dsh_subagent')
+
+  const duplicate = await history(service, 'codex', 'same-project', root, '工时台账规则')
+  service.analysisRuns.run = async ({ input }) => ({ value: {
+    taskSelection: { kind: 'needs_clarification', candidateIds: [aId, bId] },
+    candidates: input.candidates.map(({ candidateId }) => ({
+      candidateId, compatible: [aId, bId, duplicate.session_task_id].includes(candidateId), confidence: 0.95, reason: 'Fixture',
+    })),
+  } })
+  assert.equal((await service.operate({ ...common, action: 'execute' })).code, 'EXECUTION_ASSOCIATION_INVALID')
+  assert.deepEqual(calls.map(({ method }) => method), ['thread/read', 'thread/read'])
+  assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n, 0)
 })
 
 test('two concurrent requests for the same historical thread start only one native turn',async t=>{

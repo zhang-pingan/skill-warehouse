@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -132,24 +132,14 @@ test('history calls coalesce and disposal cancels the owned import before closin
   }
 })
 
-test('Codex history import waits for its switch and the switch removes local history mirrors', async t => {
+test('Codex history sync and task execution are independent of local mirror cleanup', async () => {
   const f = await serviceFixture({ codexWorkerEnabled: false })
-  const entered = Promise.withResolvers()
-  const release = Promise.withResolvers()
-  t.mock.method(f.service.codexImporter, 'run', async () => {
-    entered.resolve()
-    await release.promise
-    return { index: { imported: 0 }, rollouts: { evidenceImported: 0 } }
-  })
   try {
-    const enabling = f.service.setCodexEnabled(true)
-    await entered.promise
-    assert.equal(f.service.runtimeSettingsView().settings.codexWorkerEnabled, false)
-    assert.throws(() => f.service.setCodexEnabled(false), /currently being changed/)
-    release.resolve()
-    const enabled = await enabling
+    const enabled = await f.service.setCodexHistoryEnabled(true)
     assert.equal(enabled.enabled, true)
-    assert.equal(f.service.config.codexWorkerEnabled, true)
+    assert.equal(f.service.config.codexWorkerEnabled, false)
+    assert.equal(f.service.isCodexMutationAuthorized('thread/start'), false)
+    await assert.rejects(f.service.purgeCodexHistory(), { statusCode: 409 })
 
     const session = f.service.ledger.upsertSession({ system: 'codex', externalId: 'history-thread', sourceKind: 'session_index', durability: 'durable' })
     const task = f.service.ledger.createTask({ objective: 'Imported Codex history', sourceKey: 'codex-thread:history-thread', state: 'candidate' })
@@ -163,9 +153,14 @@ test('Codex history import waits for its switch and the switch removes local his
     f.service.database.db.prepare(`INSERT INTO import_cursors(importer_id,source_uri,source_instance_id,cursor_json,last_attempted_at,last_successful_at)
       VALUES('codex-rollout','/tmp/rollout.jsonl','/tmp/rollout.jsonl','{}',?,?)`).run(new Date().toISOString(), new Date().toISOString())
 
+    await f.service.setCodexEnabled(true)
     const disabled = await f.service.setCodexEnabled(false)
     assert.equal(disabled.enabled, false)
     assert.equal(f.service.config.codexWorkerEnabled, false)
+    assert.equal(f.service.config.codexHistoryEnabled, true)
+    await f.service.setCodexHistoryEnabled(false)
+    assert.equal(f.service.ledger.search('Codex-only history marker').length, 1)
+    await f.service.purgeCodexHistory()
     assert.equal(f.service.ledger.search('Codex-only history marker').length, 0)
     assert.equal(f.service.database.db.prepare("SELECT COUNT(*) AS count FROM source_records WHERE source_system='codex' AND source_kind='session_index'").get().count, 0)
     assert.equal(f.service.database.db.prepare("SELECT COUNT(*) AS count FROM session_refs WHERE system='codex' AND external_id='history-thread'").get().count, 0)
@@ -173,7 +168,6 @@ test('Codex history import waits for its switch and the switch removes local his
     assert.equal(f.service.database.db.prepare("SELECT COUNT(*) AS count FROM import_cursors WHERE importer_id='codex-rollout'").get().count, 0)
     assert.throws(() => f.service.updateRuntimeSettings({ codexWorkerEnabled: true }), /Use the Codex settings switch/)
   } finally {
-    release.resolve()
     await f.close()
   }
 })
@@ -193,7 +187,65 @@ test('scheduled history import skips Codex while the Codex switch is off', async
   } finally { await f.close() }
 })
 
-test('disabling Codex waits for an active Codex rollout scan before clearing its records', async t => {
+test('purging Codex mirrors removes unprocessed imports and their cursors', async () => {
+  const f = await serviceFixture({ codexWorkerEnabled: false, codexHistoryEnabled: true })
+  try {
+    const id = '00000000-0000-4000-8000-000000000001'
+    const dir = path.join(f.root, 'codex', 'sessions')
+    mkdirSync(dir, { recursive: true })
+    const timestamp = new Date().toISOString()
+    writeFileSync(path.join(dir, `rollout-${id}.jsonl`), [
+      { timestamp, type: 'session_meta', payload: { id, timestamp } },
+      { timestamp, type: 'event_msg', payload: { type: 'user_message', message: 'Waiting for extraction' } },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n')
+    const { database, ledger } = f.service
+    const native = ledger.upsertSession({ system: 'codex', externalId: 'execution-thread', sourceKind: 'app_server_thread' })
+    const dsh = ledger.upsertSession({ system: 'dsh', externalId: 'dsh-history' })
+    const count = sql => database.db.prepare(sql).get().n
+    const cursorCount = () => count("SELECT count(*) AS n FROM import_cursors WHERE importer_id IN ('codex-session-index','codex-rollout','history-activity/codex') OR source_uri='codex:00000000-0000-4000-8000-000000000001'")
+    const imported = await f.service.importHistory({ codexOnly: true })
+    assert.equal(imported.codex.rollouts.evidenceImported, 1)
+    assert.equal(count('SELECT count(*) AS n FROM history_messages WHERE evidence_id IS NULL'), 1)
+    assert.ok(cursorCount() > 0)
+
+    await f.service.setCodexHistoryEnabled(false)
+    assert.equal((await f.service.purgeCodexHistory()).sessions, 1)
+    assert.equal(count('SELECT count(*) AS n FROM history_messages'), 0)
+    assert.equal(count('SELECT count(*) AS n FROM history_sessions'), 0)
+    assert.equal(cursorCount(), 0)
+    assert.deepEqual(database.db.prepare('SELECT session_ref_id FROM session_refs ORDER BY session_ref_id').all().map(row => row.session_ref_id),
+      [native.sessionRefId, dsh.sessionRefId].sort())
+  } finally { await f.close() }
+})
+
+test('a shared history request still imports DSH after an in-flight Codex-only import', async t => {
+  const f = await serviceFixture()
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const codex = t.mock.method(f.service.codexImporter, 'run', async () => {
+    entered.resolve()
+    await release.promise
+    return {}
+  })
+  const dsh = t.mock.method(f.service.dshImporter, 'importFromPersistence', async () => ({ imported: 1 }))
+  try {
+    const immediate = f.service.importHistory({ codexOnly: true })
+    await entered.promise
+    const shared = f.service.importHistory()
+    assert.equal(dsh.mock.callCount(), 0)
+    release.resolve()
+    const [only, both] = await Promise.all([immediate, shared])
+    assert.equal(Object.hasOwn(only, 'dsh'), false)
+    assert.equal(both.dsh.imported, 1)
+    assert.equal(dsh.mock.callCount(), 1)
+    assert.equal(codex.mock.callCount(), 2)
+  } finally {
+    release.resolve()
+    await f.close()
+  }
+})
+
+test('pausing Codex history waits for active scans and leaves execution enabled', async () => {
   const f = await serviceFixture({ codexWorkerEnabled: true })
   const entered = Promise.withResolvers()
   const release = Promise.withResolvers()
@@ -201,9 +253,10 @@ test('disabling Codex waits for an active Codex rollout scan before clearing its
   try {
     const scan = f.service.runCodexHistoryScan(async () => { entered.resolve(); await release.promise; return 1 })
     await entered.promise
-    const disabling = f.service.setCodexEnabled(false).then(value => { finished = true; return value })
+    const disabling = f.service.setCodexHistoryEnabled(false).then(value => { finished = true; return value })
     await new Promise(resolve => setImmediate(resolve))
-    assert.equal(f.service.config.codexWorkerEnabled, false)
+    assert.equal(f.service.config.codexHistoryEnabled, false)
+    assert.equal(f.service.config.codexWorkerEnabled, true)
     assert.equal(finished, false)
     release.resolve()
     assert.equal(await scan, 1)

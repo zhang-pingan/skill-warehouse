@@ -16,6 +16,8 @@ test('runtime settings validate user-editable values and keep first-run Cordis d
   assert.equal(defaults.historyStartupSyncEnabled, true)
   assert.equal(defaults.historyPeriodicSyncEnabled, true)
   assert.equal(defaults.codexWorkerEnabled, false)
+  assert.equal(defaults.memorySearchIncludeCandidates, false)
+  assert.throws(() => resolveRuntimeSettings({ memorySearchIncludeCandidates: 'true' }, defaults), /must be a boolean/)
   assert.equal(defaults.dshWorkerEnabled, false)
   assert.deepEqual(defaults.dshWorkerPresets, ['standard', 'cordis'])
   assert.equal(defaults.defaultWorkerPriority, 'dsh_cordis')
@@ -62,6 +64,7 @@ test('runtime settings persist across service restarts and update extraction ato
       historyRetentionDays: 45,
       historyBatchSize: 16,
       memoryExtractionEnabled: false,
+      memorySearchIncludeCandidates: true,
       defaultLanguage: 'en',
     })
     assert.equal(changed.previous.historySyncEnabled, true)
@@ -82,6 +85,7 @@ test('runtime settings persist across service restarts and update extraction ato
     assert.equal(second.runtimeSettingsView().settings.historyRetentionDays, 45)
     assert.equal(second.runtimeSettingsView().settings.backupRetention, 21)
     assert.equal(second.runtimeSettingsView().settings.memoryExtractionEnabled, false)
+    assert.equal(second.runtimeSettingsView().settings.memorySearchIncludeCandidates, true)
     assert.equal(second.runtimeSettingsView().settings.defaultLanguage, 'en')
   } finally {
     await second?.dispose()
@@ -101,4 +105,42 @@ test('Inbox retry budgets validate at profile load and when saving runtime setti
     assert.throws(() => resolveConfig({ [key]: value }), new RegExp(key))
     assert.throws(() => resolveRuntimeSettings({ [key]: value }, defaults), new RegExp(key))
   }
+})
+
+test('legacy analysis and Codex settings migrate once and support independent overrides', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'pac-settings-migration-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const modelPolicies = {
+    shared: { worker: 'dsh_subagent', provider: 'fixture', model: 'shared' },
+    fast: { worker: 'dsh_subagent', provider: 'fixture', model: 'fast' },
+  }
+  const config = resolveConfig({ dataDir: root, codexHome: path.join(root, 'codex'),
+    modelPolicies, backgroundModelPolicy: 'shared', taskAssociationModelPolicy: null })
+  assert.equal(config.memoryExtractionModelPolicy, 'shared')
+  assert.equal(config.taskAssociationModelPolicy, null)
+  const initial = new PersonalAgentService(config)
+  await initial.initialize()
+  try {
+    initial.database.db.prepare('INSERT INTO runtime_settings VALUES(1,?,?)').run(JSON.stringify({
+      modelPolicies, backgroundModelPolicy: 'shared', analysisInputChars: 64000, analysisOutputChars: 8000,
+      analysisBudgetMs: 60000, codexWorkerEnabled: true,
+    }), new Date().toISOString())
+  } finally { await initial.dispose() }
+  const migrated = new PersonalAgentService(config)
+  await migrated.initialize()
+  try {
+    assert.equal(migrated.config.codexHistoryEnabled, true)
+    assert.equal(migrated.config.memoryExtractionInputChars, 64000)
+    assert.equal(migrated.config.workerEvidenceInputChars, 64000)
+    assert.equal(migrated.config.workerResultOutputChars, 8000)
+    assert.equal(migrated.config.taskAssociationBudgetMs, 60000)
+    assert.equal(migrated.config.taskAssociationModelPolicy, 'shared')
+    const row = migrated.database.db.prepare('SELECT settings_json FROM runtime_settings').get()
+    assert.equal(Object.hasOwn(JSON.parse(row.settings_json), 'backgroundModelPolicy'), false)
+    migrated.updateRuntimeSettings({ taskAssociationModelPolicy: 'fast', taskAssociationInputChars: 32000 })
+    assert.equal(migrated.config.memoryExtractionModelPolicy, 'shared')
+    assert.equal(migrated.config.memoryExtractionInputChars, 64000)
+    assert.equal(migrated.config.taskAssociationModelPolicy, 'fast')
+    assert.equal(migrated.config.taskAssociationInputChars, 32000)
+  } finally { await migrated.dispose() }
 })

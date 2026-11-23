@@ -1,0 +1,85 @@
+{
+  "current": {
+    "id": "R-009",
+    "directory": "results/r-009-match-previews",
+    "snapshot": "applied-source.tar.gz",
+    "sourceSha256": "96069223044879f37513580340c450f8ea6a713c6643b2c9f67e05c5854fa5f5",
+    "desktopStatus": "Desktop Host verified after startup.",
+    "desktopEvidence": "desktop-load.json",
+    "role": "Default comparison for subsequent retrieval experiments",
+    "control": {
+      "sourceSha256": "fc851a1546e9c8f4b2c5401aec0c5cda7885952cb0262b20a45017e2e7c1b78e",
+      "snapshot": "control-source.tar.gz"
+    },
+    "measurements": {
+      "previewReplay": {
+        "cases": "cases.json",
+        "fixture": "fixture.mjs",
+        "runner": "replay.mjs",
+        "candidate": "candidate-replay.json",
+        "applied": "applied-replay.json",
+        "corpusEquivalence": "corpus-equivalence.json",
+        "exactEvidenceRegression": "r-006-regression.json",
+        "historicalMemoryRegression": "r-007-regression.json",
+        "projectSearchRegression": "r-008-regression.json"
+      },
+      "mainSessionDiagnostics": {
+        "runner": "native.mjs",
+        "probePatch": "native-fixture.patch",
+        "comparison": "main-summary.json",
+        "controlResults": "main-control/results.jsonl",
+        "candidateResults": "main-candidate/results.jsonl"
+      },
+      "queryScaleSample": "scale-summary.json"
+    },
+    "artifactHashes": {
+      "applied-source.tar.gz": "c89771d3c4df588a1dfee9243589ebd7c0a7b72a696251f5409928eb4985de41",
+      "control-source.tar.gz": "ae6364b25c6a0eef203d96cb4f658b3e242ba781bbd670ca3d0bad53d9f81a05",
+      "control-source.json": "b17d425ed7e6d29932871cc2002819c1651dc76ed3df0ba2ed394ca812bd25ed",
+      "applied-check.log": "f602abd18fefd9dde6af1d5b8859122307b08c15d3d5162f50d0288472cb3c3e",
+      "desktop-load.json": "763e953fe5e2b149135c086e8677dfbcc3bee8d32fa3758a04588acf5416ffd7",
+      "decision.json": "44dc0dbeb71bd1e2d991f8c555fb5452c55802cc54cb80d8ca58a1d44676bef6",
+      "cases.json": "b9f310da57232ef35bfb054e09a6b0729dc4cf558fd1716d6dee116d1b522b55",
+      "fixture.mjs": "18da4145b59e58ba3c2af3d6339173594e0d164bd195bc72f3370e22d2a2c8ad",
+      "replay.mjs": "cb34f9d45159aec2a800090d08dfc86719014be11bf5c27150b970b1aed5da94",
+      "first-preview-replay.json": "5836749a79f977d2eecd93a97cd14e3f162870cfc01a437a9e368ec1df882238",
+      "candidate-replay.json": "7ff716f5e0596feafc32a9d3b9484e86ceebf8f17cf6899dda63120abaf7c03a",
+      "applied-replay.json": "218f8965e55b491c23d8beb00f5d599ec74a82efd7e7ac1c38cbd218e76f3571",
+      "corpus-equivalence.json": "fe503cdf970ce5b713294608eb0d705598e5eb3faa868c193210a52334319b81",
+      "r-006-regression.json": "59793ab69ea29636a119f777a6814444cfcd580c6933a79451942ef24edcb65c",
+      "r-007-regression.json": "f596e55c2a5878b7181e8bfb5aa15988b28705e354e2a14624b73202e423240c",
+      "r-008-regression.json": "451d04103dee4646a070bb05992177789202d65fa10361b5824678a19c287576",
+      "native.mjs": "ee2f1bc257ce3e1a69eab23022ebb0092f77dd7b401518b9aa50ca7e41ae034a",
+      "native-fixture.patch": "03c0d441b039a03906a2223e1ef3d4fb0dae3536a184f80d0390ed5b024186b7",
+      "compare-native.mjs": "841d2cfc7c577cdec4ba7ab4c9321c72bcff9ae2b26cf38c13fb31ae94b9cd59",
+      "main-summary.json": "49a8559c73eee2c673c127d1999942b1ed5d0d38b3ba0698b661843f66ea722c",
+      "scale-summary.json": "a50521967ad30aa15870c4beed25eecfc595d2e8955ee0349932162ef90fb008",
+      "scale-control.jsonl": "b7a5775a92a1f7228ec6da144c54ba220d98e55091eec3e0f02a6035bbb4d59e",
+      "scale-candidate.jsonl": "d20dbc8e80a5f0e019c858c6081a8a29c92d6a3c86ab293e0c60656853d3bb33",
+      "scale-repeat-control.jsonl": "00908cfdd20c277bdb63f45b949de57559a6caed4c8141b3096e643ff4271d51",
+      "scale-repeat-candidate.jsonl": "09dc885a0c4372cdd61a6d738d797272e630898b14de0c7f316c2f90d89ca3c7",
+      "scale-build.jsonl": "495829f461c4ce3f434b61499dc88d40595f8a875781353405c0ab646cf7d6b6",
+      "main-control/run.json": "3a6a772eac8b8704da9f8280fa329582f6193a38bd9671386fc7e57406ff4ee0",
+      "main-control/results.jsonl": "2942e638648f105f9a74c9e8f3de29f3642feccf46d1e543b9e3059df3c478de",
+      "main-candidate/run.json": "a3725f6a02fffa84e0c0755a1e7b652f038c95151f63cefd64d590a976b6a956",
+      "main-candidate/results.jsonl": "0a4f652548f4ad8f08473bbbae3151015e9287c0e242a199576ddeb0e106110c"
+    },
+    "retestOnCurrentSourceWhenRelevant": [
+      "full autonomous execution",
+      "lifecycle",
+      "general large-data and startup performance"
+    ]
+  },
+  "original": {
+    "id": "B0",
+    "role": "Frozen reference for cumulative comparison with the final optimization",
+    "sourceSha256": "d3020045bb02ddb6993bb8cfd810f2abc211c7a39b6d0dd9144ac13943fc2869",
+    "directory": "results/b0-complete-2026-11-18",
+    "snapshot": "baseline-source.tar.gz",
+    "report": "docs/baseline-report.md",
+    "artifactHashes": {
+      "baseline-source.tar.gz": "933c1c974e3ed5b18d300b000b8e239b44d891c03934cdcdb3c070b746567313",
+      "release-decision.json": "524136b6a54b87794532846d7de89ee68bb4f2da86730e4727baaa0fbeba06f4"
+    }
+  }
+}

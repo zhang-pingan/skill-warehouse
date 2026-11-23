@@ -144,7 +144,7 @@ test('failed segmentation stops the current run while a completed no-task sessio
 test('task extraction preparation failures consume a bounded attempt and remain visible', async () => {
   const f = setup(); try {
     f.stage('Original source', 0); const task = await f.publish()
-    f.service.config = { ...f.config, analysisInputChars: 50 }
+    f.service.config = { ...f.config, memoryExtractionInputChars: 50 }
     f.service.analysisRuns.run = async () => { throw new Error('No model call should fit') }
     const result = await f.service.memory.runBatch()
     const failed = f.database.db.prepare('SELECT attempts,last_error,extracted_version FROM session_tasks WHERE session_task_id=?').get(task.id)

@@ -121,7 +121,7 @@ export async function apply(ctx) {
       await parentLog.close()
       assert.equal(parentEvents.some(event=>event.type==='turn/start'||event.type==='user/message'),false)
       assert.ok(parentEvents.some(event=>event.type==='subagent/catalog'))
-      service.config = {...service.config,backgroundModelPolicy:'fixture',modelPolicies:{...service.config.modelPolicies,fixture:{worker:'dsh_subagent',provider:selection.provider,model:selection.model,effort:'off'}}}
+      service.config = {...service.config,memoryExtractionModelPolicy:'fixture',modelPolicies:{...service.config.modelPolicies,fixture:{worker:'dsh_subagent',provider:selection.provider,model:selection.model,effort:'off'}}}
       const aliasSource = service.ledger.ingestSource({sourceSystem:'dsh',sourceKind:'message',sourceUri:'dsh://alias-fixture',sourceLocator:'seq:1',sourceIdentity:'alias',text:'Atlas Suite is also called Atlas.'})
       service.memory.ensureEntity({name:'Atlas Suite',type:'tool',aliases:['Atlas'],evidenceId:aliasSource.evidenceId,quote:'Atlas Suite is also called Atlas.'})
       service.database.db.prepare("UPDATE memory_extraction_jobs SET state='done' WHERE evidence_id=?").run(aliasSource.evidenceId)
@@ -196,7 +196,7 @@ export async function apply(ctx) {
       const batchReview = new PersonalAgentService(resolveConfig({ dataDir: path.join(root, `batch-review-${crypto.randomUUID()}`), codexHome: path.join(root, 'codex'), historyRead: false, memoryExtractionEnabled: false, cleanupEnabled: false }), { context: ctx })
       try {
         await batchReview.initialize()
-        batchReview.config = { ...batchReview.config, backgroundModelPolicy: 'fixture', modelPolicies: service.config.modelPolicies }
+        batchReview.config = { ...batchReview.config, memoryExtractionModelPolicy: 'fixture', modelPolicies: service.config.modelPolicies }
         const stage = (session, text, index) => batchReview.ledger.history.stage({ sessionRefId: session.sessionRefId, sourceSystem: 'dsh', sourceKind: 'message', sourceUri: `dsh://${session.sessionRefId}`, sourceLocator: `seq:${index}`, sourceIdentity: `version:${index}`, text, authorRole: 'user', occurredAt: new Date().toISOString() })
         const taskIds = []
         for (let i = 0; i < 3; i++) {
@@ -291,7 +291,7 @@ export async function apply(ctx) {
       const ui = new PersonalAgentService(resolveConfig({dataDir:path.join(root,'data'),codexHome:path.join(root,'codex'),historyRead:true,memoryExtractionEnabled:false,cleanupEnabled:false}), {context:ctx})
       await ui.initialize()
       try {
-        ui.config={...ui.config,backgroundModelPolicy:'fixture',modelPolicies:{fixture:{worker:'dsh_subagent',provider:selection.provider,model:selection.model,effort:'off'}}}
+        ui.config={...ui.config,memoryExtractionModelPolicy:'fixture',modelPolicies:{fixture:{worker:'dsh_subagent',provider:selection.provider,model:selection.model,effort:'off'}}}
         const session=ui.ledger.upsertSession({system:'dsh',externalId:'memory-ui-fixture',cwd:root})
         for(const [index,text] of ['Memory review fixture: Atlas uses SQLite for local persistence.','Unique source phrase: copper telescope','Read and verify the exact original sources.'].entries())ui.ledger.history.stage({sessionRefId:session.sessionRefId,sourceSystem:'dsh',sourceKind:'message',externalId:'memory-ui-fixture',sourceUri:'dsh://session/memory-ui-fixture',sourceLocator:'seq:'+index,sourceIdentity:'ui:'+index,text,authorRole:'user',occurredAt:new Date().toISOString(),normalizedPayload:{seq:index}})
         ui.ledger.history.complete(session.sessionRefId,'Memory interaction verification')

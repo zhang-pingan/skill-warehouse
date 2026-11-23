@@ -28,9 +28,9 @@ export const TOOL = {
     sessionTaskId: {type:'string',description:'Stable historical task id for memory_get, route and execute. Continuing it retains its original native session.'},
     offset: {type:'integer',minimum:0,description:'Task-level query or message-page offset.'},
     action: { type: 'string', enum: ['health','import_history','search_history','memory_search','memory_get','remember','correct_memory','confirm_memory','confirm_entity','retract_memory','forget_memory','retry_memory_extraction','list_tasks','get_task','create_task','create_step','list_steps','transition_step','transition_task','record_acceptance','finish_execution','cancel_execution','link_project_location','route','route_feedback','execute','list_approvals','feature_flags','backup','verify_backup'] },
-    query: { type: 'string', description: 'Concise topical terms. Historical matches are grouped and paginated by session task across hot and archived sources. Read coverage before interpreting no matches; use memory_get with sessionTaskId then evidenceId for original sources.' }, content: { type: 'string' }, projectId: { type: 'string' }, taskId: { type: 'string' }, memoryId: { type: 'string' }, entityId: { type: 'string' }, edgeId: { type: 'string' }, evidenceId: { type: 'string' }, predicate: { type: 'string' }, value: { type: 'object', additionalProperties: true }, entityName: { type: 'string' }, entityType: { type: 'string', enum: ['user','project','repository','person','tool','task','session','artifact','other'] }, kind: { type: 'string', enum: ['fact','reflection','decision','summary','objective','correction','follow_up'] }, includeCandidates: { type: 'boolean' }, includeHistory: { type: 'boolean', description: 'memory_search only: include task-index and raw-message recall grouped by historical task, default true. list_tasks always reads only the persistent task ledger.' }, sourceSystem: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, asOf: { type: 'string', description: 'Recall facts valid at this ISO timestamp with timezone; defaults to now. from/to filter source or record dates.' }, limit: { type: 'integer', minimum: 1, maximum: 200 },
+    query: { type: 'string', description: 'Concise topical terms. Historical matches are grouped and paginated by session task across hot and archived sources. Read coverage before interpreting no matches; use memory_get with sessionTaskId then evidenceId for original sources.' }, content: { type: 'string' }, projectId: { type: 'string', description: 'Ledger project ID for scoped search. Pass the same ID to memory_get when reading those results.' }, taskId: { type: 'string' }, memoryId: { type: 'string' }, entityId: { type: 'string' }, edgeId: { type: 'string' }, evidenceId: { type: 'string' }, predicate: { type: 'string' }, value: { type: 'object', additionalProperties: true }, entityName: { type: 'string' }, entityType: { type: 'string', enum: ['user','project','repository','person','tool','task','session','artifact','other'] }, kind: { type: 'string', enum: ['fact','reflection','decision','summary','objective','correction','follow_up'] }, includeHistory: { type: 'boolean', description: 'memory_search only: include task-index and raw-message recall grouped by historical task, default true. list_tasks always reads only the persistent task ledger.' }, sourceSystem: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, asOf: { type: 'string', description: 'Recall facts valid at this ISO timestamp with timezone; defaults to now. from/to filter source or record dates.' }, limit: { type: 'integer', minimum: 1, maximum: 200 },
     stepId: { type: 'string' }, constraints: { type: 'array', items: { type: 'string' } }, requiredArtifacts: { type: 'array', items: { type: 'string' } },
-    objective: { type: 'string' }, sourceKey: { type: 'string' }, parentTaskId: { type: 'string' }, state: { type: 'string', description: 'Target task state for transition_task.' }, expectedState: { type: 'string', description: 'Current task state required by transition_task.' },
+    objective: { type: 'string', description: 'For route and execute, retain the user’s choice or uncertainty. Put each referenced task name in quotation marks when the user names two tasks.' }, sourceKey: { type: 'string' }, parentTaskId: { type: 'string' }, state: { type: 'string', description: 'Target task state for transition_task.' }, expectedState: { type: 'string', description: 'Current task state required by transition_task.' },
     dependencies: { type: 'array', maxItems: 32, items: { type: 'string' } }, correction: { type: 'object', additionalProperties: true }, outcome: { type: 'string', enum: ['accepted','corrected','rejected'] }, routeDecisionId: { type: 'string' },
     input: { type: 'object', additionalProperties: true }, full: { type: 'boolean' },
     method: { type: 'string' }, params: { type: 'object', additionalProperties: true },
@@ -192,6 +192,22 @@ export function apply(ctx, pluginConfig = {}) {
         // Enablement remains saved; settings expose connectionError and a retry action.
         ctx.logger?.warn?.('Personal-agent Codex connection failed', error)
       })
+      return { ...await settingsView(), codexChange }
+    }))
+    disposers.push(route('/settings/codex-history', 'POST', async req => {
+      const body = await requestJson(req)
+      if (body?.action === 'purge' && Object.keys(body).length === 1) {
+        const codexChange = await service.purgeCodexHistory()
+        return { ...await settingsView(), codexChange }
+      }
+      if (!body || Object.keys(body).length !== 1 || typeof body.enabled !== 'boolean') throw new TypeError('enabled must be the only boolean setting')
+      const codexChange = await service.setCodexHistoryEnabled(body.enabled)
+      if (body.enabled && !codexChange.unchanged && service.flags.enabled('history.read')) {
+        service.trackOperation(async () => {
+          const result = await service.backgroundJobs.run('codex-history', () => service.importHistory({ codexOnly: true }))
+          if (!result.codex.skipped) await extractAfterHistory()
+        }, 'Codex history import')
+      }
       return { ...await settingsView(), codexChange }
     }))
     disposers.push(route('/memory', ['GET','POST'], async (req, signal) => {

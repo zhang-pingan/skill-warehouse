@@ -53,7 +53,7 @@ try {
         for(const row of results){assert(row.elapsedMs<protocol.queryBudgetMs);reads.push({count,repetition,lane,query,initializeMs:rows.find(r=>r.event==='ready').initializeMs,...row})}
         rmSync(dir,{recursive:true})
       }
-      const queries=['search_history','memory_search'].flatMap(action=>Array.from({length:2},()=>({action,query:'scaleitem000000',limit:20,includeCandidates:true,asOf:'2026-11-18T00:00:00.000Z'})))
+      const queries=['search_history','memory_search'].flatMap(action=>Array.from({length:2},()=>({action,query:'scaleitem000000',limit:20,asOf:'2026-11-18T00:00:00.000Z'})))
       profiles.push(await runScaleProfile({checkout,source,directory:path.join(root,`profile-${count}-${repetition}`),seedDatabase:path.join(seed,'data/ledger.sqlite'),count,repetition,output,queries}))
       for(const lane of ['source-append','memory-append','memory-correct']){
         const label=`write-${count}-${repetition}-${lane}`,dir=path.join(root,label)

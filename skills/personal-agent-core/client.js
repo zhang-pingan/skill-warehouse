@@ -2,7 +2,7 @@ window.__ModuleLoader__.load({
   id: '@local/personal-agent-core',
   factory(require) {
     /** Owns the animated graph, with shared projected paths for drawing and picking. */
-    function createStarMapRenderer(cv, { graph, onSelect, labels = {}, reducedMotion = false }) {
+    function createStarMapRenderer(cv, { graph, onSelect, reducedMotion = false }) {
       const ctx = cv.getContext('2d');
       if (!ctx) throw new Error('Canvas 2D is unavailable');
       const document = cv.ownerDocument, nebula = createNebulaBackdrop(document);
@@ -11,13 +11,18 @@ window.__ModuleLoader__.load({
       const tint = (color, alpha) => { const n = parseInt(color.slice(1), 16); return `rgba(${n >> 16},${n >> 8 & 255},${n & 255},${alpha})`; };
       const hash = text => { let n = 2166136261; for (const c of text) n = Math.imul(n ^ c.charCodeAt(0), 16777619); return n >>> 0; };
       const groups = Object.keys(colors).map(type => ({ type, nodes: graph.nodes.filter(node => node.type === type).sort((a, b) => a.key.localeCompare(b.key)) })).filter(group => group.nodes.length);
+      const maxVisiblePerType = 1000;
       const positions = groups.flatMap(group => {
         const center = groups.length > 1 ? anchors[group.type] : [0, 0, 0];
         const spread = groups.length > 1 ? .34 : .85;
         group.center = center; group.spread = spread;
+        const count = group.nodes.length;
+        const visibleCount = Math.min(count, maxVisiblePerType);
         return group.nodes.map((node, i) => {
-          const y = 1 - 2 * (i + .5) / group.nodes.length, r = Math.sqrt(1 - y * y), angle = i * Math.PI * (3 - Math.sqrt(5));
-          return { ...node, phase: hash(node.key) / 4294967296 * Math.PI * 2, x: center[0] + spread * r * Math.cos(angle), y: center[1] + spread * y * .8, z: center[2] + spread * r * Math.sin(angle) };
+          const y = 1 - 2 * (i + .5) / count, r = Math.sqrt(1 - y * y), angle = i * Math.PI * (3 - Math.sqrt(5));
+          // Sample across the whole cluster so hidden nodes do not leave an empty section.
+          const hidden = Math.ceil(i * visibleCount / count) === Math.ceil((i + 1) * visibleCount / count);
+          return { ...node, hidden, phase: hash(node.key) / 4294967296 * Math.PI * 2, x: center[0] + spread * r * Math.cos(angle), y: center[1] + spread * y * .8, z: center[2] + spread * r * Math.sin(angle) };
         });
       });
       const pairs = new Map();
@@ -41,7 +46,7 @@ window.__ModuleLoader__.load({
         return { px: width / 2 + panX + rx * radius * scale, py: height / 2 + panY + ry * radius * scale, depth, scale, radius };
       };
       function project() {
-        regions = groups.map(group => { const p = camera(...group.center); return { ...p, type: group.type, color: colors[group.type], label: labels[group.type] || '', radius: Math.max(28, group.spread * p.radius * p.scale * 1.5) }; });
+        regions = groups.map(group => { const p = camera(...group.center); return { ...p, type: group.type, color: colors[group.type], radius: Math.max(28, group.spread * p.radius * p.scale * 1.5) }; });
         projected = positions.map(node => {
           const drift = reducedMotion ? 0 : .009;
           const p = camera(node.x + Math.sin(sceneTime * .52 + node.phase) * drift, node.y + Math.cos(sceneTime * .41 + node.phase) * drift, node.z + Math.sin(sceneTime * .33 + node.phase) * drift);
@@ -59,8 +64,7 @@ window.__ModuleLoader__.load({
           const cx = (a.px + b.px) / 2 - dy / (length || 1) * bend * direction;
           const cy = (a.py + b.py) / 2 + dx / (length || 1) * bend * direction;
           const at = t => ({ x: (1 - t) ** 2 * a.px + 2 * (1 - t) * t * cx + t * t * b.px, y: (1 - t) ** 2 * a.py + 2 * (1 - t) * t * cy + t * t * b.py });
-          const samples = Array.from({ length: 25 }, (_, i) => at(i / 24));
-          return [{ ...edge, a, b, cx, cy, length, at, samples }];
+          return [{ ...edge, a, b, cx, cy, at, hidden: a.hidden || b.hidden }];
         });
       }
       function hit(p, touch = false) {
@@ -71,11 +75,17 @@ window.__ModuleLoader__.load({
         }
         if (result) return result;
         best = touch ? 11 : 6;
-        for (const edge of paths) for (let i = 1; i < edge.samples.length; i++) {
-          const a = edge.samples[i - 1], b = edge.samples[i], dx = b.x - a.x, dy = b.y - a.y;
-          const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
-          const distance = Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
-          if (distance < best) { result = edge; best = distance; }
+        for (const edge of paths) {
+          if (p.x < Math.min(edge.a.px, edge.cx, edge.b.px) - best || p.x > Math.max(edge.a.px, edge.cx, edge.b.px) + best
+              || p.y < Math.min(edge.a.py, edge.cy, edge.b.py) - best || p.y > Math.max(edge.a.py, edge.cy, edge.b.py) + best) continue;
+          let a = edge.at(0);
+          for (let i = 1; i <= 24; i++) {
+            const b = edge.at(i / 24), dx = b.x - a.x, dy = b.y - a.y;
+            const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+            const distance = Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+            if (distance < best) { result = edge; best = distance; }
+            a = b;
+          }
         }
         return result;
       }
@@ -101,20 +111,6 @@ window.__ModuleLoader__.load({
         ctx.moveTo(node.px - extent, node.py); ctx.lineTo(node.px - outer * 1.02, node.py); ctx.moveTo(node.px + outer * 1.02, node.py); ctx.lineTo(node.px + extent, node.py);
         ctx.moveTo(node.px, node.py - extent); ctx.lineTo(node.px, node.py - outer * 1.02); ctx.moveTo(node.px, node.py + outer * 1.02); ctx.lineTo(node.px, node.py + extent); ctx.stroke(); ctx.restore();
       }
-      function drawRegionLabels() {
-        const used = []; ctx.save(); ctx.font = `${width <= 900 ? 10 : 11}px system-ui`;
-        for (const region of regions) {
-          if (!region.label) continue;
-          const w = ctx.measureText(region.label).width + 20;
-          const minX = width > 900 ? 328 : 14, maxX = width > 900 ? width - 328 : width - 14;
-          const x = Math.max(minX, Math.min(maxX - w, region.px - w / 2));
-          let y = Math.max(120, Math.min(height - 110, region.py - region.radius * .75));
-          for (let tries = 0; tries < 6 && used.some(box => x < box.x + box.w && x + w > box.x && Math.abs(y - box.y) < 20); tries++) y += 20;
-          used.push({ x, y, w }); ctx.globalAlpha = .82; ctx.fillStyle = tint(region.color, .95); ctx.strokeStyle = tint(region.color, .62); ctx.lineWidth = 1;
-          ctx.strokeRect(x, y - 6, 5, 5); ctx.beginPath(); ctx.moveTo(x + 6, y - 3.5); ctx.lineTo(x + 12, y - 3.5); ctx.stroke(); ctx.fillText(region.label, x + 16, y);
-        }
-        ctx.restore();
-      }
       function draw(now = 0) {
         frame = 0; if (disposed || !width || !height || document.hidden) return;
         const dt = lastTime === null ? 0 : Math.max(0, Math.min(.05, (now - lastTime) / 1000)); lastTime = now;
@@ -134,6 +130,7 @@ window.__ModuleLoader__.load({
         nebula.draw(ctx, { width, height, zoom, yaw, pitch, panX, panY, pixelRatio: Math.min(window.devicePixelRatio || 1, 2), time, regions, orbitRadius: 120 * extent });
         ctx.save(); ctx.lineCap = 'round';
         for (const edge of paths) {
+          if (edge.hidden) continue;
           const active = edge.key === hover || edge.key === selected || [hover, selected].some(key => key && (edge.from === key || edge.to === key));
           const target = active ? 1 : 0, previous = focus.get(edge.key) || 0, amount = reducedMotion ? target : previous + (target - previous) * ease; focus.set(edge.key, amount);
           const breath = reducedMotion ? 1 : .94 + .06 * Math.sin(time * .6 + edge.phase * 6.28);
@@ -149,9 +146,9 @@ window.__ModuleLoader__.load({
         for (const node of [...projected].sort((a, b) => b.depth - a.depth)) {
           const target = node.key === hover || node.key === selected ? 1 : selectedEdge && (selectedEdge.from === node.key || selectedEdge.to === node.key) ? .55 : 0;
           const amount = reducedMotion ? target : (focus.get(node.key) || 0) + (target - (focus.get(node.key) || 0)) * ease; focus.set(node.key, amount);
-          drawStar(node, amount); if (amount > .02) drawFocus(node, amount);
+          if (!node.hidden) drawStar(node, amount);
+          if (amount > .02) drawFocus(node, amount);
         }
-        drawRegionLabels();
         const target = projected.find(node => node.key === (hover || selected)) || paths.find(edge => edge.key === (hover || selected));
         if (target) {
           const anchor = target.at ? target.at(.5) : { x: target.px + 48, y: target.py - 18 };
@@ -677,6 +674,35 @@ window.__ModuleLoader__.load({
     const PANEL = 'personal-agent-core';
 
     const zh = {
+      "workerResultOutputCharsHint": "发往助理主会话的 Worker 输出摘录长度",
+      "workerResultOutputChars": "结果转发字符上限",
+      "workerEvidenceInputCharsHint": "归集一次执行的原生记录时允许读取的字符数",
+      "workerEvidenceInputChars": "验收证据字符上限",
+      "taskAssociationBudgetMsHint": "一次模型关联判断的最长等待时间",
+      "taskAssociationBudgetMs": "任务关联分析时限",
+      "analysisPolicyReferenceError": "请选择有效的 DSH 模型策略",
+      "settingsUseDefaultModel": "使用 DSH 默认模型",
+      "taskAssociationModelPolicyHint": "用于判断当前请求与已有任务是否相关",
+      "memoryExtractionModelPolicyHint": "用于整理历史任务和提炼候选记忆",
+      "taskAssociationModelPolicy": "关联模型策略",
+      "memoryExtractionModelPolicy": "提炼模型策略",
+      "modelPoliciesGroupHint": "管理可复用的模型策略和生成内容的语言",
+      "modelPoliciesGroup": "模型与生成语言",
+      "taskAssociationGroupHint": "判断新请求能否续接已有任务",
+      "taskAssociationGroup": "任务关联",
+      "codexPurged": "已清理可移除的本地 Codex 历史副本",
+      "codexPurging": "正在清理本地 Codex 历史…",
+      "codexPurgeConfirm": "清理可移除的本地 Codex 历史副本？部分内容可能因记忆或执行记录引用而保留。Codex 原始对话和数据库备份会保留。",
+      "codexPurge": "清理本地 Codex 历史副本",
+      "codexHistoryDisabledResult": "已暂停 Codex 历史同步",
+      "codexHistoryEnabledResult": "已启用 Codex 历史同步",
+      "codexHistoryChanging": "正在更新 Codex 历史同步…",
+      "codexHistoryEnabledHint": "开启时导入一次 Codex 对话，后续导入按历史同步设置运行",
+      "jobCodexHistory": "开启时同步 Codex",
+      "jobOnDemand": "按需运行",
+      "codexHistoryEnabled": "同步 Codex 历史",
+      settingsLocateInvalid: '定位',
+      settingsClearInvalid: '清除',
       mainSessionGroup: "主会话",
       mainSessionTitle: "主会话名称",
       mainSessionTitleHint: "修改后自动生效；清空时按“名称-废弃会话-1、2、3…”命名旧会话，编号连续递增",
@@ -697,7 +723,7 @@ window.__ModuleLoader__.load({
       "wechatContextTtlMsHint": "超过此时间需从微信再发消息刷新回复凭证；服务端可能更早使其失效",
       "wechatRemoteApprovalEnabledHint": "允许在微信确认单次操作，不提供永久授权",
       "wechatMirrorUserEnabledHint": "将你在桌面主会话输入的原文同步到本人微信",
-      "codexWorkerHint": "启用后同步 Codex 历史，并连接服务以新建、续接或按要求分叉任务；关闭会断开连接并清理可移除的本地历史镜像",
+      "codexWorkerHint": "连接 Codex 以新建、续接或按要求分叉任务",
       "workerHeartbeatEnabledHint": "让运行中的任务持续持有工作区写入资格",
       "workerHeartbeatMsHint": "执行仍在运行时续期写租约，间隔须小于租约有效期的一半",
       "leaseTtlMsHint": "限制同一工作区的并发写入；执行中由心跳续期",
@@ -707,30 +733,22 @@ window.__ModuleLoader__.load({
       "memoryExtractionBudgetMsHint": "每次记忆提炼模型请求的最长等待时间",
       "memoryExtractionRetryLimitHint": "达到上限的失败作业需在提炼记录中手动重试",
       "memoryExtractionBatchSizeHint": "一次调度最多处理的任务批次，调高会增加本轮模型调用量",
-      "backgroundModelPolicyHint": "选择 Worker 设置中定义的 DSH 模型策略；不指定时沿用默认模型",
-      "analysisOutputCharsHint": "限制每次后台分析生成的文字量，过小可能截断结构化结果",
-      "analysisInputCharsHint": "限制每次后台分析读取的文字量，较大会增加模型用量",
-      "analysisBudgetMsHint": "每次任务关联分析最多等待多久；记忆提炼使用自己的时限",
       "semanticRoutingEnabledHint": "结合任务含义补充关联候选，会产生后台模型调用",
       "gib": "GiB",
       "archiveCapacityBytesHint": "达到上限后暂停新增历史写入，可提高上限或手动清理记录",
-      "candidateReviewDaysHint": "候选记忆超过此天数会提示待复核，不会自动确认或删除",
       "hotHistoryDaysHint": "超过此天数的正文可转入压缩归档，原始来源保持不变",
-      "historyRetentionDaysHint": "未指定日期时默认查询最近多少天，不限制历史导入范围",
       "wechatGroupHint": "让本人微信与私人助理桌面页面共用主会话，接收消息并同步最终答复",
       allowedWorkspaceRoots: '工作目录白名单',
       allowedWorkspaceRootsHint: '同时适用于 DSH 和 Codex worker。每行填写一个绝对目录，包含其子目录；留空表示不增加插件层限制，原生文件权限仍然生效。修改后对下一次派发生效。',
       allowedWorkspaceRootsPlaceholder: '留空不限制；每行一个绝对目录',
       allowedWorkspaceRootsError: '请填写有效的绝对路径，每行一个目录',
       "workerGroupHint": "Worker 是替助理执行具体任务的工作会话，可使用 DSH 或 Codex",
-      "analysisGroupHint": "后台会调用模型提炼记忆、判断任务关联；这里设置语言、模型和每次分析的资源限制",
-      "cleanupGroupHint": "压缩较早的对话正文，控制存储用量；归档内容仍可检索",
+      "cleanupGroupHint": "管理旧对话正文的归档周期和本地容量",
       "backupGroupHint": "定期备份本地记忆与任务数据库，保留指定数量的备份用于恢复",
-      "inboxGroupHint": "重新处理尚未写入任务账本的 Codex 事件，帮助恢复中断的状态同步",
       "memoryGroupHint": "从同步的对话中整理任务、过程和候选记忆，供以后查找与引用",
       "historyGroupHint": "将 DSH 与已启用的 Codex 历史同步到本地，供助理检索和提炼记忆",
-      "settingsRestoreConfirm": "将这些设置恢复为配置默认值并立即应用？Codex 开关保持现状",
-      "settingsRestoreHint": "恢复当前配置提供的默认值；Codex 开关保持现状",
+      "settingsRestoreConfirm": "恢复当前配置的默认值？Codex 历史同步和任务派发开关保持现状。",
+      "settingsRestoreHint": "恢复当前配置的默认值，保留 Codex 历史同步和任务派发开关",
       "settingsPending": "等待应用修改…",
       "settingsAutoApply": "修改自动生效",
       "wechatGroup": "微信接入",
@@ -805,14 +823,12 @@ window.__ModuleLoader__.load({
       memoryRelationFrom: '起点', memoryRelationTo: '终点',
       graphLoaded:"星云已加载节点",
       graphContext:"空心节点为补充关联",
-      needsReview:"待复核候选",
-      defaultLanguageHint:"用于记忆提炼等后台生成内容，主会话跟随你的对话语言",
+      "defaultLanguageHint": "用于提炼生成的标题、概述和记忆，以及任务关联理由",
       sessionTask: "会话任务",
       defaultLanguage: "后台默认语言",
       languageSimplifiedChinese: "简体中文",
       languageEnglish: "English",
       "hotHistoryDays": "未压缩正文保留",
-      "candidateReviewDays": "候选记忆复核提醒",
       "archiveCapacityBytes": "本地记忆容量上限",
       rawSearch: "搜索原始对话与执行记录",
       rawSearchHint: "在任务概述之外，检索用户消息、助手回复和工具输出",
@@ -826,7 +842,9 @@ window.__ModuleLoader__.load({
       memorySessions: "会话",
       memoryRawCount: "原始记录",
       rawMatches: "原文命中",
-      retrySource: "重试读取来源",
+      memoryListError: '暂时无法加载列表',
+      memoryRetryList: '重新加载列表',
+      memoryDetailError: '暂时无法读取详情',
 
       memoryInitialize: "初始化记忆",
       memoryInitializing: "正在初始化…",
@@ -844,25 +862,27 @@ window.__ModuleLoader__.load({
       extractionQueueErrors: "当前待处理作业的错误",
       extractionClose: "关闭提炼记录",
       extractionRecords: "记忆提炼 · 执行记录",  extractionRunning: "运行中", extractionQueued: "等待提炼", extractionIdle: "空闲", extractionDisabled: "定时已停用", extractionAttention: "需要关注", extractionUnavailable: "状态读取失败", extractionLoading: "读取状态中", extractionPending: "待处理作业", extractionFailed: "失败作业", extractionInput: "输入消息", extractionProcessed: "已处理", extractionLog: "查看执行日志", extractionHint: "提炼在后台子会话执行，日志保留在执行记录中。只有通过来源校验并写入记忆后，执行才会标记成功。", extractionRun_running: "运行中", extractionRun_succeeded: "已完成", extractionRun_failed: "失败", extractionRun_cancelled: "已取消", extractionRun_interrupted: "已中断",
-      jobs: '后台运行状态', jobsRefresh: '刷新任务状态', jobHistory: '历史同步', jobHeartbeat: '执行租约心跳', jobInbox: '事件投影重试', jobMemory: '记忆提炼', jobCleanup: '历史归档', jobBackup: '账本备份', jobRunning: '运行中', jobScheduled: '已安排', jobDisabled: '定时执行已关闭', lastSuccess: '最近成功', nextRun: '下次运行', neverRun: '暂无记录', "settingsEffect": "管理记忆、后台任务与消息通道。修改自动生效，正在执行的操作按原配置收尾", settingsSource: '有效配置来源', savedSource: '账本中保存的设置', profileSource: 'Profile 配置及默认值', backlog: '积压与处理位置',
-      settingsAdvanced: '高级设置', settingsRange: '请输入 {min} 到 {max}', "settingsValidationError": "部分设置尚未应用，请检查标记项", settingsHeartbeatError: '执行心跳间隔必须小于写租约有效期的一半。', settingsPresetError: '请选择已启用的 worker；DSH 模式必须在允许列表中。', settingsPresetReferenceError: '移除不可用的 preset，并检查默认 worker 模式。', settingsPolicyNameError: '策略名称不能为空且不能重复。', settingsRequired: '此项不能为空。', settingsPolicyReferenceError: '请选择适用于当前 Worker 的模型策略。', settingsAddPolicy: '添加模型策略', settingsRemovePolicy: '删除模型策略', settingsWorkerType: 'Worker 类型', settingsDshPreset: 'DSH preset', settingsCapabilities: '所需能力', settingsCapabilitiesHint: '用逗号分隔', settingsPolicy: '模型策略', settingsPolicyName: '策略名称', settingsProvider: '模型提供方 ID', settingsModel: '模型 ID', settingsEffort: '推理等级', settingsDefaultEffort: '沿用默认', settingsNoPolicy: '不指定', settingsUnnamedPolicy: '未命名策略', modelPoliciesHint: '为后台分析或特定 Worker 指定模型；引用的策略必须匹配 Worker 类型。', dshPresetsHint: '选择 DSH worker 可以使用的 Agent preset。', workerDsh: 'DSH worker', workerCodex: 'Codex worker', presetUnavailable: '当前 preset 不可用，可取消勾选移除。', preset_standard: '标准模式', preset_cordis: '创造模式', preset_ptc: 'PTC 模式', preset_minimal: '极简模式', presetDescription_standard: '适合大多数任务，可按需使用检索、编辑、终端等工具。', presetDescription_cordis: '用于创建和配置 DSH 插件、工具、preset 与界面。', presetDescription_ptc: '适合批量调用工具并筛选、整理、去重或汇总结果。', presetDescription_minimal: '仅提供基础工具，适合测试和对比基础表现。', presetDescriptionCustom: '自定义 Agent preset。', effort_none: '关闭', effort_minimal: '最低', effort_low: '低', effort_medium: '中', effort_high: '高', effort_xhigh: '极高', effort_max: '最大', effort_ultra: '超高',
+      jobs: '后台运行状态', jobsRefresh: '刷新任务状态', jobHistory: '历史同步', jobHeartbeat: '执行租约心跳', "jobInbox": "Codex 事件重试", jobMemory: '记忆提炼', jobCleanup: '历史归档', jobBackup: '账本备份', jobRunning: '运行中', jobScheduled: '已安排', jobDisabled: '定时执行已关闭', lastSuccess: '最近成功', nextRun: '下次运行', neverRun: '暂无记录', "settingsEffect": "管理记忆、后台任务与消息通道。修改自动生效", settingsSource: '有效配置来源', savedSource: '账本中保存的设置', profileSource: 'Profile 配置及默认值', backlog: '积压与处理位置',
+      settingsAdvanced: '高级设置', settingsRange: '请输入 {min} 到 {max}', "settingsValidationError": "部分设置尚未应用，请检查标记项", settingsHeartbeatError: '执行心跳间隔必须小于写租约有效期的一半。', settingsPresetError: '请选择已启用的 worker；DSH 模式必须在允许列表中。', settingsPresetReferenceError: '移除不可用的 preset，并检查默认 worker 模式。', settingsPolicyNameError: '策略名称不能为空且不能重复。', settingsRequired: '此项不能为空。', settingsPolicyReferenceError: '请选择适用于当前 Worker 的模型策略。', settingsAddPolicy: '添加模型策略', settingsRemovePolicy: '删除模型策略', settingsWorkerType: 'Worker 类型', settingsDshPreset: 'DSH preset', settingsCapabilities: '所需能力', settingsCapabilitiesHint: '用逗号分隔', settingsPolicy: '模型策略', settingsPolicyName: '策略名称', settingsProvider: '模型提供方 ID', settingsModel: '模型 ID', settingsEffort: '推理等级', settingsDefaultEffort: '沿用默认', settingsNoPolicy: '不指定', settingsUnnamedPolicy: '未命名策略', "modelPoliciesHint": "记忆提炼、任务关联和 Worker 可分别选用这里的策略", dshPresetsHint: '选择 DSH worker 可以使用的 Agent preset。', workerDsh: 'DSH worker', workerCodex: 'Codex worker', presetUnavailable: '当前 preset 不可用，可取消勾选移除。', preset_standard: '标准模式', preset_cordis: '创造模式', preset_ptc: 'PTC 模式', preset_minimal: '极简模式', presetDescription_standard: '适合大多数任务，可按需使用检索、编辑、终端等工具。', presetDescription_cordis: '用于创建和配置 DSH 插件、工具、preset 与界面。', presetDescription_ptc: '适合批量调用工具并筛选、整理、去重或汇总结果。', presetDescription_minimal: '仅提供基础工具，适合测试和对比基础表现。', presetDescriptionCustom: '自定义 Agent preset。', effort_none: '关闭', effort_minimal: '最低', effort_low: '低', effort_medium: '中', effort_high: '高', effort_xhigh: '极高', effort_max: '最大', effort_ultra: '超高',
 
       evaluation: '质量与用量', criterionRate: '验收条件通过率', verifiedExecutions: '全部条件通过的执行', evaluationScope: '按执行统计当前定义的验收条件；尚未提交的结果计为待验证。',
       noSamples: '暂无样本', executionSamples: '执行数 / 时延样本数', latency: '执行时延 P50 / P95（秒）', tokenReports: '原生用量记录', costUnavailable: '费用不可用：未提供模型价格。Codex 原生累计用量可能跨多个 turn，不累加为单次执行费用。', failedAcceptance: '未通过',
 
       workerHeartbeatEnabled: '续期执行写租约', routeAmbiguityGap: '候选歧义分差', "backgroundModelPolicy": "后台模型策略", leaseTtlMs: '写租约有效期', workerHeartbeatMs: '执行心跳间隔',
       memorySubtitle: "经历档案 · 上下文图 · 任务账本", memorySearchMicro: "SEARCH", memoryResults: "检索结果", memoryResultsMicro: "RECORDS", memoryAdvancedFilters: "更多筛选条件", memoryMaintenance: "索引与记忆维护", memoryComposition: "记忆构成", memoryCompositionMicro: "MEMORY MIX", memoryDetailMicro: "INSPECTOR", memoryGraphControls: "拖动旋转 · 滚轮缩放 · Shift 拖动平移 · 双击归位", memoryPanels: "记忆面板", memoryHidePanel: "收起",
-      memoryGroup: '记忆提炼', memoryGraphError: '星图未能载入，仍可使用列表查询', memoryGraphHint: "展示当前已加载记录；连线为已有关系，背景星尘与轨道仅为装饰",
+      memoryGroup: '记忆提炼与管理', memoryGraphError: '星图未能载入，仍可使用列表查询', memoryGraphHint: "展示当前已加载记录；连线为已有关系，背景星尘与轨道仅为装饰",
       memoryExtractionEnabled: '启用任务与记忆提炼',
+      memorySearchIncludeCandidates: '记忆检索包含候选记忆',
+      memorySearchIncludeCandidatesHint: '同时包含候选记忆和候选实体',
+      memoryCandidates: '候选记忆和实体管理', memoryCandidatesExit: '返回普通查询',
+      memoryInactive: '已失效', memoryDisable: '失效', memoryRestore: '生效', memoryRestoreHint: '恢复为候选',
       memoryExtractionIntervalMs: '提炼间隔',
       memoryExtractionBatchSize: '单次处理批数',
       memoryExtractionRetryLimit: '失败重试上限',
       memoryExtractionBudgetMs: '单次提炼时限',
-      "cleanupGroup": "归档与保留",
+      "cleanupGroup": "本地存储",
       cleanupEnabled: '压缩归档较早正文',
       cleanupIntervalMs: '清理间隔',
-      "analysisGroup": "后台分析",
-      "analysisBudgetMs": "任务关联分析时限",
       analysisInputChars: '输入字符上限',
       analysisOutputChars: '输出字符上限',
       "semanticRoutingEnabled": "用模型判断任务关联",
@@ -877,12 +897,13 @@ window.__ModuleLoader__.load({
       workers: 'Worker 会话', noWorkers: '暂无 Worker 会话', workerCapabilities: 'Worker 能力', dshWorker: 'DSH worker', codexWorker: 'Codex worker', available: '可用', unavailable: '不可用', acceptance: '验收', pendingAcceptance: '待验收', passedAcceptance: '已通过', session: '会话', system: '系统', model: '模型', route: '路由',
       codex: 'Codex', connected: 'Codex 已连接', disconnected: 'Codex 未连接', untitledTask: '未命名任务', unknown: '未知',
       settingsNav: '私人助理设置', "settingsTitle": "私人助理设置", historyGroup: '历史同步', historyStartupEnabled: '启动时同步历史', historyPeriodicEnabled: '周期同步历史',
-      memoryTitle: '记忆系统', memorySearchLabel: '搜索记忆内容', memoryType: '数据类型', memoryState: '记忆状态', memorySource: '来源系统', memoryFrom: '开始时间', memoryTo: '结束时间', memoryAll: '全部类型', memoryExperience: '经历档案', memoryRecord: '记忆记录', memoryEntity: '实体', memoryRelation: '关系', memoryTask: '助理任务', memoryAnyState: '全部状态', memoryAnySource: '全部来源', memorySearch: '查询', memoryReset: '重置筛选', memoryNoResults: '没有匹配记录', memoryDetails: '记录详情', memorySources: '来源依据', memoryRelations: '关联关系', memoryContent: '内容', memoryEntityName: '实体名称', memoryEntityTags: '标签（逗号分隔）', memoryEntityAliases: '别名（逗号分隔）', memoryEntityAttributes: '属性', memoryAddAttribute: '添加属性', memoryAttributeKey: '属性名', memoryAttributeValue: '属性值', memorySave: '保存修改', memoryConfirm: '确认候选', memoryRetract: '撤回', memoryDelete: '删除', memoryDeleteConfirm: '确定删除这条记忆记录？', memoryDeleteEntityConfirm: '确定删除这个实体及其关系？', memoryDeleteExperienceConfirm: '确定删除这段本地经历镜像？上游会话不会删除。', memoryRebuild: '重建检索索引', memoryRetry: '重试失败提炼', memoryRun: '立即提炼', memoryOperationDone: '操作完成', memoryExtractionStarted: '已启动记忆提炼，可在私人助理的执行记录中查看进度。', memoryOperationError: '操作失败', memoryIndex: '索引状态', memoryBusy: '正在处理…', memoryQuote: '来源',
+      memoryTitle: '记忆系统', memorySearchLabel: '搜索记忆内容', memoryType: '数据类型', memoryState: '记忆状态', memorySource: '来源系统', memoryFrom: '开始时间', memoryTo: '结束时间', memoryAll: '全部类型', memoryExperience: '经历档案', memoryRecord: '记忆记录', memoryEntity: '实体', memoryRelation: '关系', memoryTask: '助理任务', memoryAnyState: '全部状态', memoryAnySource: '全部来源', memorySearch: '查询', memoryReset: '重置筛选', memoryNoResults: '没有匹配记录', memoryDetails: '记录详情', memorySources: '来源依据', memoryRelations: '关联关系', memoryContent: '内容', memoryEntityName: '实体名称', memoryEntityTags: '标签（逗号分隔）', memoryEntityAliases: '别名（逗号分隔）', memoryEntityAttributes: '属性', memoryAddAttribute: '添加属性', memoryAttributeKey: '属性名', memoryAttributeValue: '属性值', memorySave: '保存修改', memoryConfirm: '确认候选', memoryDelete: '删除', memoryDeleteConfirm: '确定删除这条记忆记录？', memoryDeleteEntityConfirm: '确定删除这个实体及其关系？', memoryDeleteExperienceConfirm: '确定删除这段本地经历镜像？上游会话不会删除。', memoryRebuild: '重建检索索引', memoryRetry: '重试失败提炼', memoryRun: '立即提炼', memoryOperationDone: '操作完成', memoryExtractionStarted: '已启动记忆提炼，可在私人助理的执行记录中查看进度。', memoryOperationError: '操作失败', memoryIndex: '索引状态', memoryBusy: '正在处理…', memoryQuote: '来源',
       memoryKind: '记忆类别', memoryPredicate: '关系谓词', memoryObject: '对象 JSON', memoryScope: '适用范围 JSON', memoryValidFrom: '生效时间', memoryValidTo: '失效时间', memoryRelationLabel: '关系名称', memoryEntityType: '实体类型', memoryExperienceNote: '本地备注', memoryAssociatedEntities: '关联实体', memoryLoadMore: '加载更多', memoryTaskDeleteConfirm: '确定删除此任务？有执行或运行记录依赖的任务不能删除。', memoryDeleteRelationConfirm: '确定删除这条关系及其记忆断言？',
-      workerMigrationWarning:'旧规则中有无法转换的设置：{items}。迁移前配置已保留，请核对默认选择和模型策略。', workerReadiness:'Codex 执行状态', workerConnectionOff:'连接未启用', workerNewOff:'新建权限未启用', workerResumeOff:'续接权限未启用', workerReady:'已连接，可执行任务', workerConnecting:'正在连接 Codex…', workerDisconnected:'已启用，尚未连接', workerConnectionFailed:'连接或恢复失败，请检查 Codex 服务后重试', workerReconnect:'重新连接 Codex', workerGroup: 'Worker 设置', dshWorkerEnabled: '启用 DSH worker', codexWorkerEnabled: '启用 Codex 历史同步与 worker', dshPresets: '允许的 DSH presets', defaultWorkerPriority:'默认 worker 优先级', defaultWorkerPriorityHint:'新建或维护 DSH 插件时由模型选择创造模式；其他新建任务按此选择。继续已有任务时沿用原会话。', workerPriorityStandard:'DSH · 标准模式', workerPriorityCordis:'DSH · 创造模式', routeCandidateLimit:'每页执行候选上限', workerBudget: 'Worker 时间预算', routeThreshold: '恢复路由阈值',
-      codexGroup: 'Codex', codexEnabling: '正在同步 Codex 历史并启用 worker…', codexDisabling: '正在清理 Codex 历史并停用 worker…', codexEnabledResult: 'Codex 历史同步与 worker 已启用。', codexDisabledResult: 'Codex 已关闭，可移除的本地历史记录已清理。',
-      syncInterval: '同步间隔', retentionDays: '默认查询天数', batchSize: '每批记录数', batchTime: '批次时间预算',
-      readBuffer: '读取缓冲区', importLimit: '单次同步上限', recordLimit: '单条记录上限', inboxGroup: '收件箱恢复',
+      workerMigrationWarning:'旧规则中有无法转换的设置：{items}。迁移前配置已保留，请核对默认选择和模型策略。', workerReadiness:'Codex 执行状态', workerConnectionOff:'连接未启用', workerNewOff:'新建权限未启用', workerResumeOff:'续接权限未启用', workerReady:'已连接，可执行任务', workerConnecting:'正在连接 Codex…', workerDisconnected:'已启用，尚未连接', workerConnectionFailed:'连接或恢复失败，请检查 Codex 服务后重试', workerReconnect:'重新连接 Codex', workerGroup: 'Worker 设置', dshWorkerEnabled: '启用 DSH worker', "codexWorkerEnabled": "允许派发 Codex 任务", dshPresets: '允许的 DSH presets', defaultWorkerPriority:'默认 worker 优先级', defaultWorkerPriorityHint:'新建或维护 DSH 插件时由模型选择创造模式；其他新建任务按此选择。继续已有任务时沿用原会话。', workerPriorityStandard:'DSH · 标准模式', workerPriorityCordis:'DSH · 创造模式', routeCandidateLimit:'每页执行候选上限', workerBudget: 'Worker 时间预算', routeThreshold: '恢复路由阈值',
+      "codexEnabling": "正在启用 Codex 执行…", "codexDisabling": "正在停用 Codex 执行…", "codexEnabledResult": "已允许派发 Codex 任务", "codexDisabledResult": "已停用 Codex 任务派发",
+      syncInterval: '同步间隔', batchSize: '每批记录数', batchTime: '批次时间预算',
+      memoryDateRange: '快捷日期范围', memoryToday: '今天', memoryLast7Days: '近7天', memoryLast30Days: '近30天',
+      readBuffer: '读取缓冲区', importLimit: '单次同步上限', recordLimit: '单条记录上限', "inboxGroup": "Codex 事件重试",
       inboxBatchSize: '每批事件上限', inboxRetryLimit: '每条事件重试上限', inboxRetryBudgetMs: '批次时间预算', inboxEnabled: '自动重试未处理事件', retryInterval: '重试间隔', backupGroup: '数据库备份', backupEnabled: '自动创建备份',
       backupInterval: '备份间隔', backupRetention: '保留备份数',
       minute: '分钟', second: '秒', hour: '小时', day: '天', records: '条', milliseconds: '毫秒',
@@ -890,6 +911,35 @@ window.__ModuleLoader__.load({
       "settingsSaved": "修改已生效", "settingsSaveError": "修改未能确认生效", settingsRestore: '恢复配置默认值', settingsRetry: '重试'
     };
     const en = {
+      "workerResultOutputCharsHint": "Maximum characters of worker output forwarded to the main conversation.",
+      "workerResultOutputChars": "Result excerpt character limit",
+      "workerEvidenceInputCharsHint": "Maximum characters read from one execution's native records.",
+      "workerEvidenceInputChars": "Acceptance evidence character limit",
+      "taskAssociationBudgetMsHint": "Maximum wait for one model-based association decision.",
+      "taskAssociationBudgetMs": "Task association time limit",
+      "analysisPolicyReferenceError": "Select an available DSH model policy.",
+      "settingsUseDefaultModel": "Use DSH default model",
+      "taskAssociationModelPolicyHint": "Used to compare the current request with existing tasks.",
+      "memoryExtractionModelPolicyHint": "Used to organize historical tasks and extract candidate memories.",
+      "taskAssociationModelPolicy": "Association model policy",
+      "memoryExtractionModelPolicy": "Extraction model policy",
+      "modelPoliciesGroupHint": "Manage reusable model policies and the language of generated content.",
+      "modelPoliciesGroup": "Models and output language",
+      "taskAssociationGroupHint": "Decide whether new requests can resume existing tasks.",
+      "taskAssociationGroup": "Task association",
+      "codexPurged": "Removable local Codex history copies cleared.",
+      "codexPurging": "Clearing local Codex history…",
+      "codexPurgeConfirm": "Clear removable local Codex history copies? References from memories or executions may keep some records. Original Codex conversations and database backups are preserved.",
+      "codexPurge": "Clear local Codex history copies",
+      "codexHistoryDisabledResult": "Codex history sync paused.",
+      "codexHistoryEnabledResult": "Codex history sync enabled.",
+      "codexHistoryChanging": "Updating Codex history sync…",
+      "codexHistoryEnabledHint": "Enable to import Codex conversations once. Later imports follow the history sync schedule.",
+      "jobCodexHistory": "Import on enabling Codex sync",
+      "jobOnDemand": "On demand",
+      "codexHistoryEnabled": "Sync Codex history",
+      settingsLocateInvalid: 'Locate',
+      settingsClearInvalid: 'Clear',
       mainSessionGroup: "Main conversation",
       mainSessionTitle: "Conversation name",
       mainSessionTitleHint: "Changes apply automatically. Archived conversations use “name-废弃会话-1, 2, 3…” with consecutive numbers.",
@@ -910,7 +960,7 @@ window.__ModuleLoader__.load({
       "wechatContextTtlMsHint": "Send a new WeChat message to refresh expired reply credentials. The server may expire them sooner.",
       "wechatRemoteApprovalEnabledHint": "Approve individual operations in WeChat without granting permanent authorization.",
       "wechatMirrorUserEnabledHint": "Send your original desktop messages to your own WeChat account.",
-      "codexWorkerHint": "Enable history sync and connect Codex to create, resume or explicitly fork tasks. Disabling disconnects and removes eligible local history copies.",
+      "codexWorkerHint": "Connect to Codex to start, resume or explicitly fork tasks.",
       "workerHeartbeatEnabledHint": "Keep the workspace write lease active while a task is running.",
       "workerHeartbeatMsHint": "Renew the write lease while running. Use an interval below half the lease duration.",
       "leaseTtlMsHint": "Limit concurrent writes to one workspace; running executions renew this lease.",
@@ -920,30 +970,22 @@ window.__ModuleLoader__.load({
       "memoryExtractionBudgetMsHint": "Maximum duration of each memory extraction model request.",
       "memoryExtractionRetryLimitHint": "Jobs that reach this limit require a manual retry from extraction records.",
       "memoryExtractionBatchSizeHint": "Maximum task batches per scheduled run. Higher values can increase model calls.",
-      "backgroundModelPolicyHint": "Use a DSH model policy from Worker settings, or inherit the default model.",
-      "analysisOutputCharsHint": "Limit generated text. A low limit may truncate structured results.",
-      "analysisInputCharsHint": "Limit the text read by each analysis. Larger inputs can increase model usage.",
-      "analysisBudgetMsHint": "Maximum duration for one task association analysis. Memory extraction has its own time limit.",
       "semanticRoutingEnabledHint": "Suggest related tasks by meaning; this uses background model calls.",
       "gib": "GiB",
       "archiveCapacityBytesHint": "Pause new history writes at this limit. Raise it or remove records manually to continue.",
-      "candidateReviewDaysHint": "Flag older candidate memories for review without confirming or deleting them automatically.",
       "hotHistoryDaysHint": "Older text can move to compressed storage. Original sources stay unchanged.",
-      "historyRetentionDaysHint": "Default search window when no dates are specified; it does not limit history imports.",
       "wechatGroupHint": "Share the desktop assistant session with your own WeChat account to send messages and receive final replies.",
       allowedWorkspaceRoots: 'Allowed working directories',
       allowedWorkspaceRootsHint: 'Applies to both DSH and Codex workers. Enter one absolute directory per line, including its subdirectories. Leave empty for no additional plugin restriction; native file permissions still apply. Changes apply to subsequent dispatches.',
       allowedWorkspaceRootsPlaceholder: 'Leave empty for no restriction; one absolute directory per line',
       allowedWorkspaceRootsError: 'Enter valid absolute paths, one directory per line',
       "workerGroupHint": "Workers are sessions that carry out tasks for the assistant using DSH or Codex.",
-      "analysisGroupHint": "Background model calls extract memories and suggest task associations. Set their language, model, and per-request limits here.",
-      "cleanupGroupHint": "Compress older conversation text to manage storage; archived content remains searchable.",
+      "cleanupGroupHint": "Manage archiving and storage limits for local history.",
       "backupGroupHint": "Back up the local memory and task database regularly and keep a chosen number of recovery copies.",
-      "inboxGroupHint": "Retry Codex events that have not reached the task ledger to recover interrupted state updates.",
       "memoryGroupHint": "Organize synced conversations into tasks, outcomes, and candidate memories for later recall.",
       "historyGroupHint": "Sync DSH and enabled Codex history locally so the assistant can search it and extract memories.",
-      "settingsRestoreConfirm": "Restore and apply profile defaults now? The Codex switch will stay unchanged.",
-      "settingsRestoreHint": "Restore profile defaults while keeping the Codex switch unchanged",
+      "settingsRestoreConfirm": "Restore profile defaults? Both Codex switches keep their current values.",
+      "settingsRestoreHint": "Restore profile defaults and keep both Codex switches.",
       "settingsPending": "Waiting to apply changes…",
       "settingsAutoApply": "Changes apply automatically",
       "wechatGroup": "WeChat",
@@ -1018,14 +1060,12 @@ window.__ModuleLoader__.load({
       memoryRelationFrom: 'From', memoryRelationTo: 'To',
       graphLoaded:"Loaded graph nodes",
       graphContext:"Outlined nodes are related context",
-      needsReview:"Candidates needing review",
-      defaultLanguageHint:"Used for background content; the main conversation follows your language.",
+      "defaultLanguageHint": "Used for generated titles, summaries, memories and task association reasons.",
       sessionTask: "Session tasks",
       defaultLanguage: "Background output language",
       languageSimplifiedChinese: "简体中文",
       languageEnglish: "English",
       "hotHistoryDays": "Uncompressed text retention",
-      "candidateReviewDays": "Candidate review reminder",
       "archiveCapacityBytes": "Local memory capacity",
       rawSearch: "Search original conversations and execution records",
       rawSearchHint: "Search user messages, assistant replies and tool output beyond task summaries",
@@ -1039,7 +1079,9 @@ window.__ModuleLoader__.load({
       memorySessions: "Sessions",
       memoryRawCount: "Original records",
       rawMatches: "Source matches",
-      retrySource: "Retry source read",
+      memoryListError: 'Could not load the list',
+      memoryRetryList: 'Reload list',
+      memoryDetailError: 'Could not load details',
 
       memoryInitialize: "Initialize memory",
       memoryInitializing: "Initializing…",
@@ -1057,25 +1099,27 @@ window.__ModuleLoader__.load({
       extractionQueueErrors: "Pending extraction errors",
       extractionClose: "Close extraction records",
       extractionRecords: "Memory extraction · Runs",  extractionRunning: "Running", extractionQueued: "Queued", extractionIdle: "Idle", extractionDisabled: "Schedule disabled", extractionAttention: "Needs attention", extractionUnavailable: "Status unavailable", extractionLoading: "Loading", extractionPending: "Pending jobs", extractionFailed: "Failed jobs", extractionInput: "Input messages", extractionProcessed: "Processed", extractionLog: "Open run log", extractionHint: "Extraction runs in background subagents. A run succeeds after source validation and memory writes complete.", extractionRun_running: "Running", extractionRun_succeeded: "Completed", extractionRun_failed: "Failed", extractionRun_cancelled: "Cancelled", extractionRun_interrupted: "Interrupted",
-      jobs: 'Background status', jobsRefresh: 'Refresh job status', jobHistory: 'History sync', jobHeartbeat: 'Execution lease heartbeat', jobInbox: 'Event projection retries', jobMemory: 'Memory extraction', jobCleanup: 'History cleanup', jobBackup: 'Ledger backups', jobRunning: 'Running', jobScheduled: 'Scheduled', jobDisabled: 'Scheduled runs disabled', lastSuccess: 'Last success', nextRun: 'Next run', neverRun: 'No record', "settingsEffect": "Manage memory, background tasks, and messaging. Changes apply automatically; active operations finish with their original settings.", settingsSource: 'Effective settings source', savedSource: 'Settings saved in ledger', profileSource: 'Profile configuration and defaults', backlog: 'Backlog and checkpoints',
-      settingsAdvanced: 'Advanced settings', settingsRange: 'Enter a value from {min} to {max}', "settingsValidationError": "Some changes need attention before they can apply", settingsHeartbeatError: 'The heartbeat interval must be less than half the write-lease duration.', settingsPresetError: 'Select an enabled worker and an allowed DSH preset.', settingsPresetReferenceError: 'Remove unavailable presets and check the default worker mode.', settingsPolicyNameError: 'Policy names are required and must be unique.', settingsRequired: 'This field is required.', settingsPolicyReferenceError: 'Choose a model policy for the selected worker.', settingsAddPolicy: 'Add model policy', settingsRemovePolicy: 'Remove model policy', settingsWorkerType: 'Worker type', settingsDshPreset: 'DSH preset', settingsCapabilities: 'Required capabilities', settingsCapabilitiesHint: 'Comma-separated', settingsPolicy: 'Model policy', settingsPolicyName: 'Policy name', settingsProvider: 'Model provider ID', settingsModel: 'Model ID', settingsEffort: 'Reasoning effort', settingsDefaultEffort: 'Use default', settingsNoPolicy: 'None', settingsUnnamedPolicy: 'Unnamed policy', modelPoliciesHint: 'Choose models for background analysis or individual workers; each reference must match the worker type.', dshPresetsHint: 'Choose which Agent presets DSH workers may use.', workerDsh: 'DSH worker', workerCodex: 'Codex worker', presetUnavailable: 'This preset is unavailable. Clear its checkbox to remove it.', preset_standard: 'Standard mode', preset_cordis: 'Creator mode', preset_ptc: 'PTC mode', preset_minimal: 'Minimal mode', presetDescription_standard: 'Suitable for most tasks, with search, editing, and terminal tools available as needed.', presetDescription_cordis: 'Create and configure DSH plugins, tools, presets, and interfaces.', presetDescription_ptc: 'Batch tool calls and filter, organize, deduplicate, or summarize results.', presetDescription_minimal: 'A small tool set for testing and comparing basic performance.', presetDescriptionCustom: 'Custom Agent preset.', effort_none: 'Off', effort_minimal: 'Minimal', effort_low: 'Low', effort_medium: 'Medium', effort_high: 'High', effort_xhigh: 'Extra high', effort_max: 'Max', effort_ultra: 'Ultra',
+      jobs: 'Background status', jobsRefresh: 'Refresh job status', jobHistory: 'History sync', jobHeartbeat: 'Execution lease heartbeat', "jobInbox": "Codex event retries", jobMemory: 'Memory extraction', jobCleanup: 'History cleanup', jobBackup: 'Ledger backups', jobRunning: 'Running', jobScheduled: 'Scheduled', jobDisabled: 'Scheduled runs disabled', lastSuccess: 'Last success', nextRun: 'Next run', neverRun: 'No record', "settingsEffect": "Manage memory, background tasks, and messaging. Changes apply automatically.", settingsSource: 'Effective settings source', savedSource: 'Settings saved in ledger', profileSource: 'Profile configuration and defaults', backlog: 'Backlog and checkpoints',
+      settingsAdvanced: 'Advanced settings', settingsRange: 'Enter a value from {min} to {max}', "settingsValidationError": "Some changes need attention before they can apply", settingsHeartbeatError: 'The heartbeat interval must be less than half the write-lease duration.', settingsPresetError: 'Select an enabled worker and an allowed DSH preset.', settingsPresetReferenceError: 'Remove unavailable presets and check the default worker mode.', settingsPolicyNameError: 'Policy names are required and must be unique.', settingsRequired: 'This field is required.', settingsPolicyReferenceError: 'Choose a model policy for the selected worker.', settingsAddPolicy: 'Add model policy', settingsRemovePolicy: 'Remove model policy', settingsWorkerType: 'Worker type', settingsDshPreset: 'DSH preset', settingsCapabilities: 'Required capabilities', settingsCapabilitiesHint: 'Comma-separated', settingsPolicy: 'Model policy', settingsPolicyName: 'Policy name', settingsProvider: 'Model provider ID', settingsModel: 'Model ID', settingsEffort: 'Reasoning effort', settingsDefaultEffort: 'Use default', settingsNoPolicy: 'None', settingsUnnamedPolicy: 'Unnamed policy', "modelPoliciesHint": "Memory extraction, task association and workers can each select a policy.", dshPresetsHint: 'Choose which Agent presets DSH workers may use.', workerDsh: 'DSH worker', workerCodex: 'Codex worker', presetUnavailable: 'This preset is unavailable. Clear its checkbox to remove it.', preset_standard: 'Standard mode', preset_cordis: 'Creator mode', preset_ptc: 'PTC mode', preset_minimal: 'Minimal mode', presetDescription_standard: 'Suitable for most tasks, with search, editing, and terminal tools available as needed.', presetDescription_cordis: 'Create and configure DSH plugins, tools, presets, and interfaces.', presetDescription_ptc: 'Batch tool calls and filter, organize, deduplicate, or summarize results.', presetDescription_minimal: 'A small tool set for testing and comparing basic performance.', presetDescriptionCustom: 'Custom Agent preset.', effort_none: 'Off', effort_minimal: 'Minimal', effort_low: 'Low', effort_medium: 'Medium', effort_high: 'High', effort_xhigh: 'Extra high', effort_max: 'Max', effort_ultra: 'Ultra',
 
       evaluation: 'Quality and usage', criterionRate: 'Acceptance criterion pass rate', verifiedExecutions: 'Executions passing all criteria', evaluationScope: 'Current criterion definitions per execution; unsubmitted results count as pending.',
       noSamples: 'No samples', executionSamples: 'Executions / latency samples', latency: 'Execution latency P50 / P95 (seconds)', tokenReports: 'Native usage records', costUnavailable: 'Cost unavailable: model prices are not supplied. Native Codex totals may span turns and are not summed as per-execution costs.', failedAcceptance: 'Failed',
 
       workerHeartbeatEnabled: 'Renew execution write leases', routeAmbiguityGap: 'Candidate ambiguity gap', "backgroundModelPolicy": "Background model policy", leaseTtlMs: 'Write lease duration', workerHeartbeatMs: 'Worker heartbeat interval',
       memorySubtitle: "Experiences · Context graph · Task ledger", memorySearchMicro: "SEARCH", memoryResults: "Search results", memoryResultsMicro: "RECORDS", memoryAdvancedFilters: "More filters", memoryMaintenance: "Indexes and memory maintenance", memoryComposition: "Memory composition", memoryCompositionMicro: "MEMORY MIX", memoryDetailMicro: "INSPECTOR", memoryGraphControls: "Drag to rotate · Scroll to zoom · Shift-drag to pan · Double-click to reset", memoryPanels: "Memory panels", memoryHidePanel: "Hide",
-      memoryGroup: 'Memory extraction', memoryGraphError: 'Star map unavailable; list search is still available', memoryGraphHint: "Showing loaded records. Lines are stored relationships; background dust and orbits are decorative.",
-      memoryExtractionEnabled: 'Extract durable memories',
+      memoryGroup: 'Memory extraction and management', memoryGraphError: 'Star map unavailable; list search is still available', memoryGraphHint: "Showing loaded records. Lines are stored relationships; background dust and orbits are decorative.",
+      memoryExtractionEnabled: 'Enable task and memory extraction',
+      memorySearchIncludeCandidates: 'Include candidates in memory search',
+      memorySearchIncludeCandidatesHint: 'Includes both candidate memories and candidate entities',
+      memoryCandidates: 'Manage candidate memories and entities', memoryCandidatesExit: 'Back to search',
+      memoryInactive: 'Inactive', memoryDisable: 'Deactivate', memoryRestore: 'Reactivate', memoryRestoreHint: 'Restore as candidate',
       memoryExtractionIntervalMs: 'Extraction interval',
       memoryExtractionBatchSize: 'Batches per run',
       memoryExtractionRetryLimit: 'Extraction retry limit',
       memoryExtractionBudgetMs: 'Time limit per extraction',
-      "cleanupGroup": "Archive and retention",
+      "cleanupGroup": "Local storage",
       cleanupEnabled: 'Archive older bodies',
       cleanupIntervalMs: 'Cleanup interval',
-      "analysisGroup": "Background analysis",
-      "analysisBudgetMs": "Task association time limit",
       analysisInputChars: 'Input character limit',
       analysisOutputChars: 'Output character limit',
       "semanticRoutingEnabled": "Use a model for task associations",
@@ -1090,12 +1134,13 @@ window.__ModuleLoader__.load({
       workers: 'Worker sessions', noWorkers: 'No worker sessions', workerCapabilities: 'Worker capabilities', dshWorker: 'DSH worker', codexWorker: 'Codex worker', available: 'Available', unavailable: 'Unavailable', acceptance: 'Acceptance', pendingAcceptance: 'Pending verification', passedAcceptance: 'Passed', session: 'Session', system: 'System', model: 'Model', route: 'Route',
       codex: 'Codex', connected: 'Codex connected', disconnected: 'Codex disconnected', untitledTask: 'Untitled task', unknown: 'Unknown',
       settingsNav: 'Personal assistant settings', "settingsTitle": "Private assistant settings", historyGroup: 'History sync', historyStartupEnabled: 'Sync history at startup', historyPeriodicEnabled: 'Sync history periodically',
-      memoryTitle: 'Memory system', memorySearchLabel: 'Search memory content', memoryType: 'Data type', memoryState: 'Memory state', memorySource: 'Source system', memoryFrom: 'From', memoryTo: 'To', memoryAll: 'All types', memoryExperience: 'Experience archive', memoryRecord: 'Memory record', memoryEntity: 'Entity', memoryRelation: 'Relation', memoryTask: 'Task', memoryAnyState: 'All states', memoryAnySource: 'All sources', memorySearch: 'Search', memoryReset: 'Reset filters', memoryNoResults: 'No matching records', memoryDetails: 'Record details', memorySources: 'Supporting sources', memoryRelations: 'Related records', memoryContent: 'Content', memoryEntityName: 'Entity name', memoryEntityTags: 'Tags (comma separated)', memoryEntityAliases: 'Aliases (comma separated)', memoryEntityAttributes: 'Attributes', memoryAddAttribute: 'Add attribute', memoryAttributeKey: 'Attribute name', memoryAttributeValue: 'Attribute value', memorySave: 'Save changes', memoryConfirm: 'Confirm candidate', memoryRetract: 'Retract', memoryDelete: 'Delete', memoryDeleteConfirm: 'Delete this memory record?', memoryDeleteEntityConfirm: 'Delete this entity and its relations?', memoryDeleteExperienceConfirm: 'Delete this local experience mirror? The upstream session is kept.', memoryRebuild: 'Rebuild search indexes', memoryRetry: 'Retry failed extraction', memoryRun: 'Extract now', memoryOperationDone: 'Operation completed', memoryExtractionStarted: 'Memory extraction started. View progress in the assistant execution records.', memoryOperationError: 'Operation failed', memoryIndex: 'Index status', memoryBusy: 'Working…', memoryQuote: 'Source',
+      memoryTitle: 'Memory system', memorySearchLabel: 'Search memory content', memoryType: 'Data type', memoryState: 'Memory state', memorySource: 'Source system', memoryFrom: 'From', memoryTo: 'To', memoryAll: 'All types', memoryExperience: 'Experience archive', memoryRecord: 'Memory record', memoryEntity: 'Entity', memoryRelation: 'Relation', memoryTask: 'Task', memoryAnyState: 'All states', memoryAnySource: 'All sources', memorySearch: 'Search', memoryReset: 'Reset filters', memoryNoResults: 'No matching records', memoryDetails: 'Record details', memorySources: 'Supporting sources', memoryRelations: 'Related records', memoryContent: 'Content', memoryEntityName: 'Entity name', memoryEntityTags: 'Tags (comma separated)', memoryEntityAliases: 'Aliases (comma separated)', memoryEntityAttributes: 'Attributes', memoryAddAttribute: 'Add attribute', memoryAttributeKey: 'Attribute name', memoryAttributeValue: 'Attribute value', memorySave: 'Save changes', memoryConfirm: 'Confirm candidate', memoryDelete: 'Delete', memoryDeleteConfirm: 'Delete this memory record?', memoryDeleteEntityConfirm: 'Delete this entity and its relations?', memoryDeleteExperienceConfirm: 'Delete this local experience mirror? The upstream session is kept.', memoryRebuild: 'Rebuild search indexes', memoryRetry: 'Retry failed extraction', memoryRun: 'Extract now', memoryOperationDone: 'Operation completed', memoryExtractionStarted: 'Memory extraction started. View progress in the assistant execution records.', memoryOperationError: 'Operation failed', memoryIndex: 'Index status', memoryBusy: 'Working…', memoryQuote: 'Source',
       memoryKind: 'Memory kind', memoryPredicate: 'Relationship predicate', memoryObject: 'Object JSON', memoryScope: 'Scope JSON', memoryValidFrom: 'Valid from', memoryValidTo: 'Valid to', memoryRelationLabel: 'Relationship label', memoryEntityType: 'Entity type', memoryExperienceNote: 'Local note', memoryAssociatedEntities: 'Related entities', memoryLoadMore: 'Load more', memoryTaskDeleteConfirm: 'Delete this task? Tasks with executions or operational references cannot be deleted.', memoryDeleteRelationConfirm: 'Delete this relationship and its assertion?',
-      workerMigrationWarning:'Some old rules could not be converted: {items}. The previous settings are retained; review the default and model policies.', workerReadiness:'Codex execution status', workerConnectionOff:'Connection disabled', workerNewOff:'New thread permission disabled', workerResumeOff:'Resume permission disabled', workerReady:'Connected and ready for tasks', workerConnecting:'Connecting to Codex…', workerDisconnected:'Enabled, not connected', workerConnectionFailed:'Connection or recovery failed. Check Codex and retry.', workerReconnect:'Reconnect Codex', workerGroup: 'Worker settings', dshWorkerEnabled: 'Enable DSH worker', codexWorkerEnabled: 'Enable Codex history sync and worker', dshPresets: 'Allowed DSH presets', defaultWorkerPriority:'Default worker priority', defaultWorkerPriorityHint:'The model selects creation mode for DSH plugin work. Other new tasks use this default. Existing tasks keep their original session.', workerPriorityStandard:'DSH · Standard', workerPriorityCordis:'DSH · Creation', routeCandidateLimit:'Execution candidates per page', workerBudget: 'Worker time budget', routeThreshold: 'Resume route threshold',
-      codexGroup: 'Codex', codexEnabling: 'Syncing Codex history and enabling the worker…', codexDisabling: 'Cleaning Codex history and disabling the worker…', codexEnabledResult: 'Codex history sync and worker are enabled.', codexDisabledResult: 'Codex is disabled; removable local history records were cleared.',
-      syncInterval: 'Sync interval', retentionDays: 'Default query days', batchSize: 'Records per batch', batchTime: 'Batch time budget',
-      readBuffer: 'Read buffer', importLimit: 'Sync limit per run', recordLimit: 'Maximum record size', inboxGroup: 'Inbox recovery',
+      workerMigrationWarning:'Some old rules could not be converted: {items}. The previous settings are retained; review the default and model policies.', workerReadiness:'Codex execution status', workerConnectionOff:'Connection disabled', workerNewOff:'New thread permission disabled', workerResumeOff:'Resume permission disabled', workerReady:'Connected and ready for tasks', workerConnecting:'Connecting to Codex…', workerDisconnected:'Enabled, not connected', workerConnectionFailed:'Connection or recovery failed. Check Codex and retry.', workerReconnect:'Reconnect Codex', workerGroup: 'Worker settings', dshWorkerEnabled: 'Enable DSH worker', "codexWorkerEnabled": "Allow Codex task execution", dshPresets: 'Allowed DSH presets', defaultWorkerPriority:'Default worker priority', defaultWorkerPriorityHint:'The model selects creation mode for DSH plugin work. Other new tasks use this default. Existing tasks keep their original session.', workerPriorityStandard:'DSH · Standard', workerPriorityCordis:'DSH · Creation', routeCandidateLimit:'Execution candidates per page', workerBudget: 'Worker time budget', routeThreshold: 'Resume route threshold',
+      "codexEnabling": "Enabling Codex task execution…", "codexDisabling": "Disabling Codex task execution…", "codexEnabledResult": "Codex task execution enabled.", "codexDisabledResult": "Codex task execution disabled.",
+      syncInterval: 'Sync interval', batchSize: 'Records per batch', batchTime: 'Batch time budget',
+      memoryDateRange: 'Date range shortcuts', memoryToday: 'Today', memoryLast7Days: 'Last 7 days', memoryLast30Days: 'Last 30 days',
+      readBuffer: 'Read buffer', importLimit: 'Sync limit per run', recordLimit: 'Maximum record size', "inboxGroup": "Codex event retries",
       inboxBatchSize: 'Events per retry batch', inboxRetryLimit: 'Retry limit per event', inboxRetryBudgetMs: 'Retry batch time budget', inboxEnabled: 'Retry pending events automatically', retryInterval: 'Retry interval', backupGroup: 'Database backups', backupEnabled: 'Create backups automatically',
       backupInterval: 'Backup interval', backupRetention: 'Backups to keep',
       minute: 'minutes', second: 'seconds', hour: 'hours', day: 'days', records: 'records', milliseconds: 'ms',
@@ -1125,6 +1170,7 @@ html[data-pac-assistant-session] [data-pac-hidden-context="true"]{display:none!i
 .pac-settings{box-sizing:border-box;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;min-width:0;overflow:hidden;padding:24px clamp(16px,3vw,36px) 32px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font-family:inherit;font-size:13px;line-height:1.5;container-type:inline-size}
 .pac-settings>*{width:100%;flex-shrink:0;max-width:900px;margin-right:auto;margin-left:auto}.pac-settings *{box-sizing:border-box}.pac-settings>.pac-settings-scroll{flex:1;min-height:0;overflow:auto;padding:2px 3px}.pac-settings h2,.pac-settings h3,.pac-settings p{margin:0}.pac-settings-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:12px}.pac-settings-header>div{min-width:0}.pac-settings-title{font-size:18px;line-height:1.4;font-weight:500;overflow-wrap:anywhere}.pac-settings-description{margin-top:5px!important;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6;overflow-wrap:anywhere}.pac-settings-source{color:var(--dsw-alias-label-tertiary);font-size:11px}
 .pac-settings-feedback{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-height:38px;margin-bottom:16px;padding:8px 12px;border-radius:var(--dsw-radius-sm);background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-2));color:var(--dsw-alias-label-secondary);font-size:12px;overflow-wrap:anywhere}.pac-settings-feedback>span:first-child{display:flex;align-items:center;gap:7px}.pac-settings-feedback>span:first-child:before{content:"";width:5px;height:5px;flex:none;border-radius:50%;corner-shape:round;background:currentColor}.pac-settings-feedback[data-state=saved]{color:var(--dsw-alias-state-success-primary)}.pac-settings-feedback[data-state=error],.pac-settings-feedback[data-state=invalid]{color:var(--dsw-alias-state-error-primary)}.pac-settings-feedback[data-state=saving],.pac-settings-feedback[data-state=pending]{color:var(--dsw-alias-brand-primary)}
+.pac-settings-feedback-actions{display:flex;flex-wrap:wrap;gap:6px;margin-inline-start:auto}
 .pac-settings-icon{width:32px;height:32px;min-width:32px;padding:0!important;border-radius:var(--dsw-radius-sm)!important}.pac-settings-icon svg{width:16px;height:16px}.pac-spin{animation:pac-settings-spin .8s linear infinite}@keyframes pac-settings-spin{to{transform:rotate(360deg)}}.pac-settings-loading{display:flex;align-items:center;justify-content:center}
 .pac-settings-group,.pac-job-overview{min-inline-size:0;margin:0 auto 14px;border:0.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 65%,transparent)}.pac-settings-group-heading,.pac-job-overview>summary{display:flex;align-items:center;gap:16px;padding:15px 18px;cursor:pointer;list-style:none;border-radius:inherit}.pac-settings-group-heading::-webkit-details-marker,.pac-job-overview>summary::-webkit-details-marker,.pac-settings-advanced>summary::-webkit-details-marker{display:none}@media(hover:hover){.pac-settings-group-heading:hover,.pac-job-overview>summary:hover{background:var(--dsw-alias-interactive-bg-hover)}}.pac-settings-group-heading:focus-visible,.pac-job-overview>summary:focus-visible,.pac-settings-advanced>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}.pac-settings-group-copy{display:grid;gap:4px;min-width:0;flex:1}.pac-settings-group-title{font-size:14px;font-weight:500;line-height:21px}.pac-settings-group-description{font-size:12px;line-height:19px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.pac-settings-group-chevron{flex:none;color:inherit;transition:transform .15s}.pac-settings-group[open]>.pac-settings-group-heading .pac-settings-group-chevron{transform:rotate(90deg)}.pac-settings-group[open]>.pac-settings-group-heading{border-radius:var(--dsw-radius-md) var(--dsw-radius-md) 0 0;border-bottom:0.5px solid var(--dsw-alias-border-l1)}.pac-settings-group-body{padding:4px 18px 14px;min-width:0}
 .pac-job-overview>summary{min-height:48px;font-size:13px;font-weight:500}.pac-job-count{margin-left:auto;min-width:24px;padding:1px 6px;background:var(--dsw-alias-interactive-bg-hover);border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary);font-size:11px;text-align:center}.pac-job-table{margin:0 18px;border-top:0.5px solid var(--dsw-alias-border-l1)}.pac-job-row{display:grid;grid-template-columns:8px minmax(95px,1fr) minmax(70px,.65fr) repeat(2,minmax(110px,1fr));align-items:center;gap:8px 12px;min-height:40px;padding:8px 0;border-bottom:0.5px solid var(--dsw-alias-border-l1);font-size:11px}.pac-job-row:last-child{border-bottom:0}.pac-job-indicator{width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-label-tertiary)}.pac-job-indicator.is-enabled{background:var(--dsw-alias-state-success-primary)}.pac-job-indicator.is-running{background:var(--dsw-alias-brand-primary)}.pac-job-name{min-width:0;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}.pac-job-state,.pac-job-time{min-width:0;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.pac-job-error{grid-column:2/-1;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}.pac-settings-progress{display:flex;flex-wrap:wrap;gap:4px 18px;padding:9px 18px 14px;color:var(--dsw-alias-label-secondary);font-size:11px}
@@ -1150,6 +1196,8 @@ html[data-pac-assistant-session] [data-pac-hidden-context="true"]{display:none!i
 .pac-memory-edit-textarea{width:100%;min-height:100px;resize:vertical;border:1px solid var(--pac-line);border-radius:7px;background:var(--dsw-alias-bg-layer-1);padding:8px;color:var(--pac-ink);font:inherit;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .pac-memory-advanced summary,.pac-memory-maintenance summary{color:var(--pac-dim);font-size:10.5px;cursor:pointer;padding:5px 0}.pac-memory-filter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:5px}.pac-memory-filter-grid .pac-memory-field:nth-last-child(-n+2){grid-column:1/-1}
 .pac-memory-toolbar,.pac-memory-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex-shrink:0}.pac-memory-toolbar button,.pac-memory-actions button{height:auto;min-height:30px;padding:5px 10px;white-space:normal;overflow-wrap:anywhere}.pac-memory-drawer-tabs button{pointer-events:auto}.pac-memory-screen button:disabled{opacity:.45;cursor:default}
+.pac-memory-date-ranges{grid-column:1/-1;gap:5px}
+.pac-memory-filter + .pac-memory-candidates{margin-top:8px}
 .pac-memory-actions .pac-memory-danger{--dsh-button-outline-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent);color:var(--dsw-alias-state-error-primary)}
 .pac-memory-status{padding-top:7px;color:#9fe6c8;font-size:11px;overflow-wrap:anywhere}.pac-memory-status.error{color:#ffafbd}.pac-memory-maintenance .pac-memory-actions{padding:5px 0 0}.pac-memory-index{padding-top:8px;margin-top:7px!important;border-top:1px solid var(--pac-hair);color:var(--pac-dim);font-size:10px;line-height:1.6;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .pac-memory-results-card{display:flex;flex-direction:column;flex:1;min-height:100px;overflow:hidden}.pac-memory-results{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;padding-right:3px}.pac-memory-records{list-style:none;margin:0;padding:0}.pac-memory-records li+li{border-top:1px solid var(--pac-hair)}.pac-memory-record{display:grid;width:100%;gap:4px;border:0;border-radius:7px;background:transparent;padding:7px 5px;color:var(--pac-ink);font:inherit;text-align:left;cursor:pointer;--pac-node:#ffb86b}.pac-memory-record[data-kind=memory]{--pac-node:#7fc8ff}.pac-memory-record[data-kind=entity]{--pac-node:#9fe6c8}.pac-memory-record[data-kind=task]{--pac-node:#ff8fc7}.pac-memory-record[data-kind=relation]{--pac-node:#a6a1ef}.pac-memory-record:hover:not(:disabled),.pac-memory-record[aria-current=true]{background:var(--dsw-alias-interactive-bg-hover)}
@@ -1322,9 +1370,8 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
     }
 
     const settingUnits = Object.freeze({
-      hotHistoryDays:['hotHistoryDays','day',1,1,36500],candidateReviewDays:['candidateReviewDays','day',1,1,36500],archiveCapacityBytes:['archiveCapacityBytes','gib',1073741824,1/1024,1024],
+      hotHistoryDays:['hotHistoryDays','day',1,1,36500],archiveCapacityBytes:['archiveCapacityBytes','gib',1073741824,1/1024,1024],
       importIntervalMs: ['syncInterval', 'minute', 60_000, 1, 1440],
-      historyRetentionDays: ['retentionDays', 'day', 1, 1, 3650],
       historyBatchSize: ['batchSize', 'records', 1, 1, 1000],
       historyBatchMs: ['batchTime', 'milliseconds', 1, 1, 10_000],
       historyReadBytes: ['readBuffer', 'kib', 1024, 1, 262144],
@@ -1335,9 +1382,13 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       memoryExtractionRetryLimit: ['memoryExtractionRetryLimit', 'times', 1, 1, 20],
       memoryExtractionBudgetMs: ['memoryExtractionBudgetMs', 'minute', 60_000, 1/60_000, 60],
       cleanupIntervalMs: ['cleanupIntervalMs', 'hour', 3_600_000, 1/60, 8760],
-      analysisBudgetMs: ['analysisBudgetMs', 'second', 1000, .001, 3600],
-      analysisInputChars: ['analysisInputChars', 'characters', 1, 1000, 1000000],
-      analysisOutputChars: ['analysisOutputChars', 'characters', 1, 1000, 100000],
+      taskAssociationBudgetMs: ['taskAssociationBudgetMs', 'second', 1000, .001, 3600],
+      taskAssociationInputChars: ['analysisInputChars', 'characters', 1, 1000, 1000000],
+      taskAssociationOutputChars: ['analysisOutputChars', 'characters', 1, 1000, 100000],
+      memoryExtractionInputChars: ['analysisInputChars', 'characters', 1, 1000, 1000000],
+      memoryExtractionOutputChars: ['analysisOutputChars', 'characters', 1, 1000, 100000],
+      workerEvidenceInputChars: ['workerEvidenceInputChars', 'characters', 1, 1000, 1000000],
+      workerResultOutputChars: ['workerResultOutputChars', 'characters', 1, 1000, 100000],
       routeCandidateLimit:['routeCandidateLimit','records',1,1,200],
       workerBudgetMs: ['workerBudget', 'minute', 60_000, 1/60_000, 1440],
       routeResumeThreshold: ['routeThreshold', '', 1, 0, 1],
@@ -1362,11 +1413,14 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       wechatSendRetryLimit: ['wechatSendRetryLimit', 'records', 1, 0, 10],
     });
 
+    const analysisPolicies = ['memoryExtractionModelPolicy', 'taskAssociationModelPolicy'];
+    const codexSettingKeys = ['codexWorkerEnabled', 'codexHistoryEnabled'];
+
     /** Keep structured drafts separate from the persisted settings document. */
     function settingsToDraft(settings) {
       const draft = { ...settings };
       for (const [key, [, , divisor]] of Object.entries(settingUnits)) draft[key] = settings[key] / divisor;
-      draft.backgroundModelPolicy = settings.backgroundModelPolicy ?? '';
+      for (const key of analysisPolicies) draft[key] = settings[key] ?? '';
       draft.workerModelPolicies = { ...settings.workerModelPolicies };
       draft.workerCapabilities = { ...settings.workerCapabilities };
       draft.modelPolicies = Object.entries(settings.modelPolicies).map(([name, policy], index) => ({ ...policy, name, _key: `policy-${index}` }));
@@ -1379,7 +1433,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       const settings = { ...draft };
       for (const [key, [, , multiplier]] of Object.entries(settingUnits)) settings[key] = ['routeResumeThreshold','routeAmbiguityGap'].includes(key) ? Number(draft[key]) : Math.round(Number(draft[key]) * multiplier);
       const policyNames = new Map(draft.modelPolicies.map(policy => [policy.name, policy.name.trim()]));
-      settings.backgroundModelPolicy = policyNames.get(draft.backgroundModelPolicy) || null;
+      for (const key of analysisPolicies) settings[key] = policyNames.get(draft[key]) || null;
       settings.workerModelPolicies = Object.fromEntries(Object.entries(draft.workerModelPolicies).map(([key,name]) => [key, policyNames.get(name) || name]));
       settings.modelPolicies = Object.fromEntries(draft.modelPolicies.map(({ _key, name, ...policy }) => [name.trim(), {
         ...policy,
@@ -1389,7 +1443,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       }]));
       settings.dshWorkerPresets = [...draft.dshWorkerPresets];
       settings.allowedWorkspaceRoots = [...new Set(draft.allowedWorkspaceRoots.split(/\r?\n/u).map(value => value.trim()).filter(Boolean))];
-      delete settings.codexWorkerEnabled;
+      for (const key of codexSettingKeys) delete settings[key];
       return settings;
     }
 
@@ -1417,8 +1471,12 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         if (policy.worker === 'dsh_subagent' && !policy.provider?.trim()) errors[`policy-${policy._key}-provider`] = t('settingsRequired');
       }
       const policyFor = name => draft.modelPolicies.find(policy => policy.name === name);
-      if (draft.backgroundModelPolicy && policyFor(draft.backgroundModelPolicy)?.worker !== 'dsh_subagent') errors.backgroundModelPolicy = t('settingsPolicyReferenceError');
-      for (const [priority,name] of Object.entries(draft.workerModelPolicies)) if (name && policyFor(name)?.worker !== (priority==='codex'?'codex':'dsh_subagent')) errors.workerModelPolicies=t('settingsPolicyReferenceError');
+      for (const key of analysisPolicies) {
+        if (draft[key] && policyFor(draft[key])?.worker !== 'dsh_subagent') errors[key] = t('analysisPolicyReferenceError');
+      }
+      for (const [priority, name] of Object.entries(draft.workerModelPolicies)) {
+        if (name && policyFor(name)?.worker !== (priority === 'codex' ? 'codex' : 'dsh_subagent')) errors[`workerModelPolicy-${priority}`] = t('settingsPolicyReferenceError');
+      }
       return errors;
     }
 
@@ -1457,11 +1515,11 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       return responseJson(response);
     }
 
-    async function requestCodexToggle(enabled) {
-      const response = await fetch('/api/personal-agent/settings/codex', {
+    async function requestCodexToggle(enabled, scope) {
+      const response = await fetch(scope === 'worker' ? '/api/personal-agent/settings/codex' : '/api/personal-agent/settings/codex-history', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled })
+        body: JSON.stringify(scope === 'purge' ? { action: 'purge' } : { enabled })
       });
       return responseJson(response);
     }
@@ -1472,29 +1530,38 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         error: '', formErrors: {}, saveState: 'idle', codexBusy: null, codexError: '', codexMessage: '', expanded: {} };
       let committed = null, active = null, loadingWork = null, timer = null, disposed = false, closing = false;
       const listeners = new Set();
+      const lastEdit = new Map();
+      let editSequence = 0;
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const publish = patch => { if (!disposed) { state = { ...state, ...patch }; listeners.forEach(listener => listener()); } };
       const linked = [
-        ['dshWorkerPresets', 'defaultWorkerPriority', 'workerModelPolicies', 'modelPolicies', 'backgroundModelPolicy'],
+        ['dshWorkerPresets', 'defaultWorkerPriority'],
+        ['workerModelPolicies', 'modelPolicies', ...analysisPolicies],
         ['leaseTtlMs', 'workerHeartbeatMs'],
       ];
       const changes = () => {
-        if (!committed) return { patch: {}, sent: {}, errors: {} };
-        const groups = [...linked, ...Object.keys(state.draft).filter(key => key !== 'codexWorkerEnabled' && !linked.some(group => group.includes(key))).map(key => [key])];
-        const patch = {}, sent = {}, errors = {};
+        const patch = {}, sent = {}, errors = {}, invalidDraft = {}, invalidTargets = [];
+        if (!committed) return { patch, sent, errors, invalidDraft, invalidTargets };
+        const groups = [...linked, ...Object.keys(state.draft).filter(key => !codexSettingKeys.includes(key) && !linked.some(group => group.includes(key))).map(key => [key])];
         for (const keys of groups) {
-          if (keys.every(key => same(state.draft[key], committed[key]))) continue;
+          const changed = keys.filter(key => !same(state.draft[key], committed[key]));
+          if (!changed.length) continue;
           const candidate = { ...committed, ...Object.fromEntries(keys.map(key => [key, state.draft[key]])) };
           const invalid = settingsErrors(candidate, t, state.status?.presets || [], keys.includes('dshWorkerPresets'));
-          if (Object.keys(invalid).length) { Object.assign(errors, invalid); continue; }
+          if (Object.keys(invalid).length) {
+            Object.assign(errors, invalid);
+            for (const key of changed) invalidDraft[key] = committed[key];
+            const groupEdit = Math.max(...changed.map(key => lastEdit.get(key) ?? 0));
+            for (const key of Object.keys(invalid)) invalidTargets.push({ key, groupEdit, fieldEdit: lastEdit.get(key) ?? 0 });
+            continue;
+          }
           const converted = settingsFromDraft(candidate);
-          for (const key of keys) {
-            if (same(state.draft[key], committed[key])) continue;
+          for (const key of changed) {
             patch[key] = converted[key];
             sent[key] = state.draft[key];
           }
         }
-        return { patch, sent, errors };
+        return { patch, sent, errors, invalidDraft, invalidTargets };
       };
       const flush = () => {
         clearTimeout(timer); timer = null;
@@ -1526,9 +1593,12 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         });
         return active;
       };
-      const edit = (transform, immediate = false) => {
+      const edit = (transform, immediate = false, field = null) => {
         if (disposed || closing || !state.draft || state.codexBusy) return;
         const draft = typeof transform === 'function' ? transform(state.draft) : { ...state.draft, ...transform };
+        editSequence += 1;
+        for (const key of Object.keys(draft)) if (!same(draft[key], state.draft[key])) lastEdit.set(key, editSequence);
+        if (field) lastEdit.set(field, editSequence);
         publish({ draft, error: '', saveState: 'pending' });
         clearTimeout(timer);
         if (immediate) void flush();
@@ -1552,15 +1622,19 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         catch (failure) { publish({ error: String(failure?.message || failure || t('settingsLoadError')) }); }
         finally { publish({ refreshingJobs: false }); }
       };
-      const toggleCodex = enabled => {
+      const toggleCodex = (enabled, scope = 'worker') => {
         if (disposed || closing || active || state.codexBusy) return Promise.resolve();
-        publish({ codexBusy: enabled ? 'enabling' : 'disabling', codexError: '', codexMessage: '' });
+        publish({ codexBusy: scope === 'worker' ? (enabled ? 'codexEnabling' : 'codexDisabling') : scope === 'history' ? 'codexHistoryChanging' : 'codexPurging', codexError: '', codexMessage: '' });
         active = Promise.resolve().then(async () => {
         try {
-          const response = await requestCodexToggle(enabled);
-          committed = { ...committed, codexWorkerEnabled: response.settings.codexWorkerEnabled, defaultWorkerPriority:response.settings.defaultWorkerPriority };
-          publish({ status: response, draft: { ...state.draft, codexWorkerEnabled: response.settings.codexWorkerEnabled, defaultWorkerPriority:response.settings.defaultWorkerPriority },
-            codexMessage: t(enabled ? 'codexEnabledResult' : 'codexDisabledResult') });
+          const response = await requestCodexToggle(enabled, scope);
+          const updated = Object.fromEntries([...codexSettingKeys, 'defaultWorkerPriority']
+            .filter(key => response.settings[key] !== committed[key]).map(key => [key, response.settings[key]]));
+          committed = { ...committed, ...updated };
+          const result = scope === 'purge' ? 'codexPurged' : scope === 'history'
+            ? (enabled ? 'codexHistoryEnabledResult' : 'codexHistoryDisabledResult')
+            : (enabled ? 'codexEnabledResult' : 'codexDisabledResult');
+          publish({ status: response, draft: { ...state.draft, ...updated }, codexMessage: t(result) });
         } catch (failure) { publish({ codexError: String(failure?.message || failure || t('settingsSaveError')) }); }
         finally { active = null; publish({ codexBusy: null }); if (!disposed && !state.error) void flush(); }
         });
@@ -1570,8 +1644,15 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         getSnapshot: () => state,
         subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
         load, edit, flush, refreshJobs, toggleCodex,
+        invalidFields() {
+          return changes().invalidTargets.sort((a, b) => b.groupEdit - a.groupEdit || b.fieldEdit - a.fieldEdit).map(item => item.key);
+        },
+        clearInvalid() {
+          const { invalidDraft } = changes();
+          if (Object.keys(invalidDraft).length) edit(invalidDraft, true);
+        },
         toggleSection(key, open) { publish({ expanded: { ...state.expanded, [key]: open } }); },
-        restore() { edit(current => ({ ...state.defaults, codexWorkerEnabled: current.codexWorkerEnabled }), true); },
+        restore() { edit(current => ({ ...state.defaults, ...Object.fromEntries(codexSettingKeys.map(key => [key, current[key]])) }), true); },
         async dispose() {
           closing = true;
           clearTimeout(timer);
@@ -1722,11 +1803,10 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       };
     }
 
-    function MainSessionControls({ t, reset, settings, title, invalid, disabled }) {
+    function MainSessionControls({ id, t, reset, settings, title, invalid, disabled }) {
       const { view, loading, error } = React.useSyncExternalStore(reset.subscribe, reset.getSnapshot);
       React.useEffect(() => { void reset.load(); }, [reset]);
       const busy = loading || view?.running;
-      const id = React.useId();
       return h('div', null,
         h('div', { className: 'pac-settings-row' },
           h('label', { className: 'pac-settings-label', htmlFor: id }, t('mainSessionTitle')),
@@ -1747,15 +1827,28 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       const rowSequence = React.useRef(0);
       const idPrefix = React.useId();
       React.useEffect(() => { void settings.load(); return () => { void settings.flush(); }; }, [settings]);
-      const update = (key, value) => settings.edit({ [key]: value }, typeof value === 'boolean' || ['defaultLanguage','defaultWorkerPriority','backgroundModelPolicy'].includes(key));
-      const updatePolicy = (policyKey, patch) => settings.edit(current => ({ ...current, modelPolicies: current.modelPolicies.map(policy => policy._key === policyKey ? { ...policy, ...patch } : policy) }), 'effort' in patch);
+      const locateInvalid = () => {
+        const target = settings.invalidFields()
+          .map(key => document.getElementById(`${idPrefix}-${key}`)).find(Boolean);
+        if (!target) return;
+        for (let section = target.closest('details'); section; section = section.parentElement?.closest('details')) {
+          section.open = true;
+          if (section.dataset.settingsSection) settings.toggleSection(section.dataset.settingsSection, true);
+        }
+        target.scrollIntoView({ block: 'nearest' });
+        const control = target.matches('input, textarea, button') ? target : target.querySelector('input:enabled, button:enabled');
+        (control && !control.disabled ? control : target).focus({ preventScroll: true });
+      };
+      const update = (key, value) => settings.edit({ [key]: value }, typeof value === 'boolean' || ['defaultLanguage', 'defaultWorkerPriority', ...analysisPolicies].includes(key));
+      const replacePolicyReferences = (current, from, to) => Object.fromEntries(analysisPolicies.map(key => [key, current[key] === from ? to : current[key]]));
+      const updatePolicy = (policyKey, field, value) => settings.edit(current => ({ ...current, modelPolicies: current.modelPolicies.map(policy => policy._key === policyKey ? { ...policy, [field]: value } : policy) }), field === 'effort', `policy-${policyKey}-${field}`);
       const nextRowKey = prefix => `${prefix}-${idPrefix}-${rowSequence.current++}`;
       const changePolicyWorker = (policyKey, worker) => settings.edit(current => {
         const policy = current.modelPolicies.find(item => item._key === policyKey);
         return { ...current,
           modelPolicies: current.modelPolicies.map(item => item._key === policyKey ? { ...item, worker, provider: worker === 'codex' ? '' : item.provider } : item),
           workerModelPolicies: Object.fromEntries(Object.entries(current.workerModelPolicies).map(([key,name]) => [key,name===policy.name?'':name])),
-          backgroundModelPolicy: worker === 'codex' && current.backgroundModelPolicy === policy.name ? '' : current.backgroundModelPolicy,
+          ...(worker === 'codex' ? replacePolicyReferences(current, policy.name, '') : {}),
         };
       }, true);
       const renamePolicy = (policyKey, name) => settings.edit(current => {
@@ -1763,28 +1856,28 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         return { ...current,
           modelPolicies: current.modelPolicies.map(item => item._key === policyKey ? { ...item, name } : item),
           workerModelPolicies: Object.fromEntries(Object.entries(current.workerModelPolicies).map(([key,value]) => [key,value===policy.name?name:value])),
-          backgroundModelPolicy: current.backgroundModelPolicy === policy.name ? name : current.backgroundModelPolicy,
+          ...replacePolicyReferences(current, policy.name, name),
         };
-      });
+      }, false, `policy-${policyKey}-name`);
       const removePolicy = policyKey => settings.edit(current => {
         const policy = current.modelPolicies.find(item => item._key === policyKey);
         return { ...current,
           modelPolicies: current.modelPolicies.filter(item => item._key !== policyKey),
           workerModelPolicies: Object.fromEntries(Object.entries(current.workerModelPolicies).map(([key,value]) => [key,value===policy.name?'':value])),
-          backgroundModelPolicy: current.backgroundModelPolicy === policy.name ? '' : current.backgroundModelPolicy,
+          ...replacePolicyReferences(current, policy.name, ''),
         };
       }, true);
       const updatePresets = nextPresets => settings.edit(current => ({ ...current, dshWorkerPresets:nextPresets }), true);
       const groups = [
         { title: 'mainSessionGroup', fields: [], advanced: [] },
-        { title: 'historyGroup', toggles: [['historyStartupSyncEnabled', 'historyStartupEnabled'], ['historyPeriodicSyncEnabled', 'historyPeriodicEnabled']], fields: ['importIntervalMs', 'historyRetentionDays'], advanced: ['historyBatchSize', 'historyBatchMs', 'historyReadBytes', 'maxImportFileBytes', 'maxHistoryRecordBytes'] },
-        { title: 'inboxGroup', enabled: 'inboxRetryEnabled', enabledLabel: 'inboxEnabled', fields: ['inboxRetryIntervalMs'], advanced: ['inboxBatchSize','inboxRetryLimit','inboxRetryBudgetMs'] },
-        { title: 'backupGroup', enabled: 'backupEnabled', enabledLabel: 'backupEnabled', fields: ['backupIntervalMs'], advanced: ['backupRetention'] },
-        { title: 'memoryGroup', enabled: 'memoryExtractionEnabled', enabledLabel: 'memoryExtractionEnabled', fields: ['memoryExtractionIntervalMs'], advanced: ['memoryExtractionBatchSize','memoryExtractionRetryLimit','memoryExtractionBudgetMs'] },
-        { title: 'cleanupGroup', enabled: 'cleanupEnabled', enabledLabel: 'cleanupEnabled', fields: ['cleanupIntervalMs', 'hotHistoryDays', 'candidateReviewDays', 'archiveCapacityBytes'], advanced: [] },
-        { title: 'analysisGroup', toggles: [['semanticRoutingEnabled','semanticRoutingEnabled']], fields: [], advanced: ['analysisBudgetMs','analysisInputChars','analysisOutputChars','backgroundModelPolicy'] },
+        { title: 'historyGroup', toggles: [['historyStartupSyncEnabled', 'historyStartupEnabled'], ['historyPeriodicSyncEnabled', 'historyPeriodicEnabled']], fields: ['importIntervalMs'], advanced: ['historyBatchSize', 'historyBatchMs', 'historyReadBytes', 'maxImportFileBytes', 'maxHistoryRecordBytes'] },
+        { title: 'memoryGroup', enabled: 'memoryExtractionEnabled', enabledLabel: 'memoryExtractionEnabled', toggles: [['memorySearchIncludeCandidates', 'memorySearchIncludeCandidates']], policy: 'memoryExtractionModelPolicy', fields: ['memoryExtractionIntervalMs'], advanced: ['memoryExtractionBatchSize','memoryExtractionRetryLimit','memoryExtractionBudgetMs','memoryExtractionInputChars','memoryExtractionOutputChars'] },
+        { title: 'taskAssociationGroup', toggles: [['semanticRoutingEnabled','semanticRoutingEnabled']], policy: 'taskAssociationModelPolicy', fields: [], advanced: ['taskAssociationBudgetMs','taskAssociationInputChars','taskAssociationOutputChars','routeResumeThreshold','routeAmbiguityGap','routeCandidateLimit'] },
+        { title: 'workerGroup', fields: [], advancedToggles: [['workerHeartbeatEnabled','workerHeartbeatEnabled']], advanced: ['workerBudgetMs','leaseTtlMs','workerHeartbeatMs','workerEvidenceInputChars','workerResultOutputChars'] },
         { title: 'wechatGroup', toggles: [['wechatEnabled','wechatEnabled'], ['wechatSyncRepliesEnabled','wechatSyncRepliesEnabled'], ['wechatMirrorUserEnabled','wechatMirrorUserEnabled'], ['wechatRemoteApprovalEnabled','wechatRemoteApprovalEnabled']], fields: [], advanced: ['wechatRequestTimeoutMs','wechatPollTimeoutMs','wechatBackoffMaxMs','wechatMessageChars','wechatQueueCapacity','wechatRetentionDays','wechatInteractionTtlMs','wechatContextTtlMs','wechatSendBudget','wechatSendRetryLimit'] },
-        { title: 'workerGroup', toggles: [['dshWorkerEnabled', 'dshWorkerEnabled']], fields: [], advancedToggles: [['workerHeartbeatEnabled','workerHeartbeatEnabled']], advanced: ['workerBudgetMs', 'routeResumeThreshold','routeAmbiguityGap','routeCandidateLimit','leaseTtlMs','workerHeartbeatMs'] }
+        { title: 'cleanupGroup', enabled: 'cleanupEnabled', enabledLabel: 'cleanupEnabled', fields: ['hotHistoryDays','archiveCapacityBytes'], advanced: ['cleanupIntervalMs'] },
+        { title: 'backupGroup', enabled: 'backupEnabled', enabledLabel: 'backupEnabled', fields: ['backupIntervalMs'], advanced: ['backupRetention'] },
+        { title: 'modelPoliciesGroup', fields: [], advanced: [] },
       ];
       if (loading || !status && !error) return h('div', { className: 'pac-settings pac-settings-loading', role: 'status', 'aria-label': t('settingsLoading') }, h(IconRefreshOutlineRegular, { size: 20, className: 'pac-spin' }));
       if (!draft) return h('div', { className: 'pac-settings' },
@@ -1805,7 +1898,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       const workerOptions = [{ id: 'dsh_subagent', label: t('workerDsh') }, { id: 'codex', label: t('workerCodex') }];
       const effortKeys = { none: 'effort_none', minimal: 'effort_minimal', low: 'effort_low', medium: 'effort_medium', high: 'effort_high', xhigh: 'effort_xhigh', max: 'effort_max', ultra: 'effort_ultra' };
       const busy = codexBusy !== null;
-      const describedSettings = new Set(["historyRetentionDays", "hotHistoryDays", "candidateReviewDays", "archiveCapacityBytes", "semanticRoutingEnabled", "analysisBudgetMs", "analysisInputChars", "analysisOutputChars", "backgroundModelPolicy", "memoryExtractionBatchSize", "memoryExtractionRetryLimit", "memoryExtractionBudgetMs", "workerBudgetMs", "routeResumeThreshold", "routeAmbiguityGap", "leaseTtlMs", "workerHeartbeatMs", "workerHeartbeatEnabled", "wechatMirrorUserEnabled", "wechatRemoteApprovalEnabled", "wechatContextTtlMs", "wechatSendBudget", "wechatBackoffMaxMs", "wechatInteractionTtlMs", "wechatDisabled"]);
+      const describedSettings = new Set(["hotHistoryDays", "memorySearchIncludeCandidates", "archiveCapacityBytes", "semanticRoutingEnabled", "taskAssociationBudgetMs", ...analysisPolicies, "workerEvidenceInputChars", "workerResultOutputChars", "memoryExtractionBatchSize", "memoryExtractionRetryLimit", "memoryExtractionBudgetMs", "workerBudgetMs", "routeResumeThreshold", "routeAmbiguityGap", "leaseTtlMs", "workerHeartbeatMs", "workerHeartbeatEnabled", "wechatMirrorUserEnabled", "wechatRemoteApprovalEnabled", "wechatContextTtlMs", "wechatSendBudget", "wechatBackoffMaxMs", "wechatInteractionTtlMs", "wechatDisabled"]);
       const renderLabel = (key, label, id) => h('div', { className: 'pac-settings-label' }, h(id ? 'label' : 'span', id ? { htmlFor: id } : null, t(label)), describedSettings.has(key) ? h('p', { id: `${idPrefix}-${key}-hint`, className: 'pac-settings-hint' }, t(`${key}Hint`)) : null);
       const renderField = key => {
         const [label, unit, multiplier, min, max] = settingUnits[key];
@@ -1821,17 +1914,19 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       const renderStructured = key => {
         if (key === 'modelPolicies') return h('section', { className: 'pac-settings-advanced-block', key },
           h('div', { className: 'pac-settings-subhead' }, h('div', null, h('h3', null, t('modelPolicies')), h('p', null, t('modelPoliciesHint'))),
-            h(SettingsIconAction, { label: t('settingsAddPolicy'), icon: IconPlusOutlineRegular, disabled: busy, onClick: () => update('modelPolicies', [...draft.modelPolicies, { name: '', worker: 'dsh_subagent', provider: '', model: '', effort: '', _key: nextRowKey('policy') }]) })),
+            h(SettingsIconAction, { label: t('settingsAddPolicy'), icon: IconPlusOutlineRegular, disabled: busy, onClick: () => {
+              const policy = { name: '', worker: 'dsh_subagent', provider: '', model: '', effort: '', _key: nextRowKey('policy') };
+              settings.edit({ modelPolicies: [...draft.modelPolicies, policy] }, false, `policy-${policy._key}-name`);
+            } })),
           draft.modelPolicies.map(policy => h('div', { className: 'pac-settings-structured-row', key: policy._key },
-            h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsPolicyName')), h('input', { value: policy.name, disabled: busy, 'aria-invalid': !!formErrors[`policy-${policy._key}-name`], onChange: event => renamePolicy(policy._key, event.currentTarget.value) })),
+            h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsPolicyName')), h('input', { id: `${idPrefix}-policy-${policy._key}-name`, value: policy.name, disabled: busy, 'aria-invalid': !!formErrors[`policy-${policy._key}-name`], onChange: event => renamePolicy(policy._key, event.currentTarget.value) })),
             h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsWorkerType')), h(SettingsSelect, { label: t('settingsWorkerType'), value: policy.worker, options: workerOptions, disabled: busy, onChange: worker => changePolicyWorker(policy._key, worker) })),
-            policy.worker === 'dsh_subagent' ? h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsProvider')), h('input', { value: policy.provider || '', disabled: busy, 'aria-invalid': !!formErrors[`policy-${policy._key}-provider`], onChange: event => updatePolicy(policy._key, { provider: event.currentTarget.value }) })) : null,
-            h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsModel')), h('input', { value: policy.model, disabled: busy, 'aria-invalid': !!formErrors[`policy-${policy._key}-model`], onChange: event => updatePolicy(policy._key, { model: event.currentTarget.value }) })),
-            h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsEffort')), h('select', { value: policy.effort || '', disabled: busy, onChange: event => updatePolicy(policy._key, { effort: event.currentTarget.value || undefined }) }, h('option', { value: '' }, t('settingsDefaultEffort')), ...Array.from(new Set(['none','minimal','low','medium','high','xhigh','max','ultra', ...(policy.effort ? [policy.effort] : [])]), value => h('option', { value, key: value }, effortKeys[value] ? t(effortKeys[value]) : value)))),
+            policy.worker === 'dsh_subagent' ? h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsProvider')), h('input', { id: `${idPrefix}-policy-${policy._key}-provider`, value: policy.provider || '', disabled: busy, 'aria-invalid': !!formErrors[`policy-${policy._key}-provider`], onChange: event => updatePolicy(policy._key, 'provider', event.currentTarget.value) })) : null,
+            h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsModel')), h('input', { id: `${idPrefix}-policy-${policy._key}-model`, value: policy.model, disabled: busy, 'aria-invalid': !!formErrors[`policy-${policy._key}-model`], onChange: event => updatePolicy(policy._key, 'model', event.currentTarget.value) })),
+            h('label', { className: 'pac-settings-compact-field' }, h('span', null, t('settingsEffort')), h('select', { value: policy.effort || '', disabled: busy, onChange: event => updatePolicy(policy._key, 'effort', event.currentTarget.value || undefined) }, h('option', { value: '' }, t('settingsDefaultEffort')), ...Array.from(new Set(['none','minimal','low','medium','high','xhigh','max','ultra', ...(policy.effort ? [policy.effort] : [])]), value => h('option', { value, key: value }, effortKeys[value] ? t(effortKeys[value]) : value)))),
             h(SettingsIconAction, { label: t('settingsRemovePolicy'), icon: IconTrashOutlineRegular, disabled: busy, onClick: () => removePolicy(policy._key) }),
-            ...['name','provider','model'].map(field => formErrors[`policy-${policy._key}-${field}`] ? h('p', { className: 'pac-settings-field-error', role: 'alert', key: field }, formErrors[`policy-${policy._key}-${field}`]) : null))),
-          formErrors.backgroundModelPolicy ? h('p', { className: 'pac-settings-field-error', role: 'alert' }, formErrors.backgroundModelPolicy) : null);
-        if (key === 'dshWorkerPresets') return h('section', { className: 'pac-settings-advanced-block', key },
+            ...['name','provider','model'].map(field => formErrors[`policy-${policy._key}-${field}`] ? h('p', { className: 'pac-settings-field-error', role: 'alert', key: field }, formErrors[`policy-${policy._key}-${field}`]) : null))));
+        if (key === 'dshWorkerPresets') return h('section', { id: `${idPrefix}-${key}`, className: 'pac-settings-advanced-block', tabIndex: -1, key },
           h('div', { className: 'pac-settings-subhead' }, h('div', null, h('h3', null, t('dshPresets')), h('p', null, t('dshPresetsHint')))),
           h('div', { className: 'pac-settings-preset-list', role: 'group', 'aria-label': t('dshPresets') }, presetOptions.map(option => {
             const checked = draft.dshWorkerPresets.includes(option.id);
@@ -1839,26 +1934,32 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
               h(Checkbox, { checked, disabled: busy || option.unavailable && !checked || checked && !option.unavailable && selectedAvailablePresets.length === 1, label: presetLabel(option.id, t, presetRecords.find(item => item.id === option.id)), onChange: selected => updatePresets(selected ? [...draft.dshWorkerPresets, option.id] : draft.dshWorkerPresets.filter(id => id !== option.id)) }),
               h('span', { className: 'pac-settings-preset-description' }, option.description));
           })),
-          h('div', { className:'pac-settings-row' }, h('div',null,h('label',{className:'pac-settings-label',htmlFor:`${idPrefix}-defaultWorkerPriority`},t('defaultWorkerPriority')),h('p',{className:'pac-settings-description',id:`${idPrefix}-workerPriorityHint`},t('defaultWorkerPriorityHint'))),
+          formErrors.dshWorkerPresets ? h('p', { className: 'pac-settings-field-error', role: 'alert' }, formErrors.dshWorkerPresets) : null);
+        if (key === 'defaultWorkerPriority') return h('div', { className:'pac-settings-row' }, h('div',null,h('label',{className:'pac-settings-label',htmlFor:`${idPrefix}-defaultWorkerPriority`},t('defaultWorkerPriority')),h('p',{className:'pac-settings-description',id:`${idPrefix}-workerPriorityHint`},t('defaultWorkerPriorityHint'))),
             h(SettingsSelect,{id:`${idPrefix}-defaultWorkerPriority`,label:t('defaultWorkerPriority'),describedBy:`${idPrefix}-workerPriorityHint`,value:draft.defaultWorkerPriority,
-              options:[{id:'dsh_standard',label:t('workerPriorityStandard')},{id:'dsh_cordis',label:t('workerPriorityCordis')},...(draft.codexWorkerEnabled?[{id:'codex',label:'Codex'}]:[])],disabled:busy,invalid:!!formErrors.defaultWorkerPriority,onChange:value=>update('defaultWorkerPriority',value)})),
-          formErrors.dshWorkerPresets ? h('p', { className: 'pac-settings-field-error', role: 'alert' }, formErrors.dshWorkerPresets) : null,
+              options:[{id:'dsh_standard',label:t('workerPriorityStandard')},{id:'dsh_cordis',label:t('workerPriorityCordis')},...(draft.codexWorkerEnabled?[{id:'codex',label:'Codex'}]:[])],disabled:busy,invalid:!!formErrors.defaultWorkerPriority,onChange:value=>update('defaultWorkerPriority',value)}),
           formErrors.defaultWorkerPriority ? h('p', { className: 'pac-settings-field-error', role: 'alert' }, formErrors.defaultWorkerPriority) : null);
         return null;
       };
       const jobs = (status?.jobs || []).filter(job => !['memory-initialization', 'main-session-reset'].includes(job.name));
-      const jobLabel = { history:'jobHistory', 'worker-heartbeat':'jobHeartbeat', inbox:'jobInbox', 'memory-extraction':'jobMemory', cleanup:'jobCleanup', backup:'jobBackup' };
+      const jobLabel = { history:'jobHistory', 'codex-history':'jobCodexHistory', 'worker-heartbeat':'jobHeartbeat', inbox:'jobInbox', 'memory-extraction':'jobMemory', cleanup:'jobCleanup', backup:'jobBackup' };
       const progress = status?.progress ?? {};
       return h('div', { className: 'pac-settings', onBlurCapture: () => { void settings.flush(); } },
         h('header', { className: 'pac-settings-header' }, h('div', null, h('h2', { className: 'pac-settings-title' }, t('settingsTitle')), h('p', { className: 'pac-settings-description' }, t('settingsEffect'))),
           h(SettingsIconAction, { label: t('jobsRefresh'), icon: IconRefreshOutlineRegular, disabled: busy || saving || refreshingJobs, spinning: refreshingJobs, onClick: settings.refreshJobs })),
-        h('div', { className: 'pac-settings-feedback', 'data-state': saveState, role: saveState === 'error' ? 'alert' : 'status' }, h('span', null, t({ idle: 'settingsAutoApply', pending: 'settingsPending', saving: 'settingsSaving', saved: 'settingsSaved', invalid: 'settingsValidationError', error: 'settingsSaveError' }[saveState])), error ? h('span', null, error) : null, saveState === 'error' ? h(Button, { size: 'sm', variant: 'outline', onClick: settings.flush, type: 'button' }, t('settingsRetry')) : null),
+        h('div', { className: 'pac-settings-feedback', 'data-state': saveState },
+          h('span', { role: saveState === 'error' ? 'alert' : 'status' }, t({ idle: 'settingsAutoApply', pending: 'settingsPending', saving: 'settingsSaving', saved: 'settingsSaved', invalid: 'settingsValidationError', error: 'settingsSaveError' }[saveState])),
+          error ? h('span', null, error) : null,
+          saveState === 'invalid' ? h('div', { className: 'pac-settings-feedback-actions' },
+            h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || saving, onClick: locateInvalid }, t('settingsLocateInvalid')),
+            h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || saving, onClick: settings.clearInvalid }, t('settingsClearInvalid'))) : null,
+          saveState === 'error' ? h(Button, { size: 'sm', variant: 'outline', onClick: settings.flush, type: 'button' }, t('settingsRetry')) : null),
         h('div', { className: 'pac-settings-scroll' },
         h('details', { className: 'pac-job-overview' }, h('summary', null, h('span', { className: 'pac-settings-group-copy' }, h('span', null, t('jobs')), h('span', { className: 'pac-settings-group-description' }, t('jobsHint'))), h('span', { className: 'pac-job-count' }, String(jobs.length)), h(IconChevronDownOutlineRegular, { size: 16 })),
           h('div', { className: 'pac-job-table' }, jobs.map(job => h('div', { className: `pac-job-row${job.lastError ? ' has-error' : ''}`, key: job.name },
             h('span', { className: `pac-job-indicator${job.running ? ' is-running' : job.enabled ? ' is-enabled' : ''}`, 'aria-hidden': 'true' }),
             h('span', { className: 'pac-job-name' }, t(jobLabel[job.name] || job.name)),
-            h('span', { className: 'pac-job-state' }, t(job.running ? 'jobRunning' : job.enabled ? 'jobScheduled' : 'jobDisabled')),
+            h('span', { className: 'pac-job-state' }, t(job.running ? 'jobRunning' : job.name === 'codex-history' ? 'jobOnDemand' : job.enabled ? 'jobScheduled' : 'jobDisabled')),
             h('span', { className: 'pac-job-time' }, `${t('lastSuccess')}: ${formatDate(job.lastSuccessfulAt, undefined, t('neverRun'))}`),
             h('span', { className: 'pac-job-time' }, `${t('nextRun')}: ${formatDate(job.nextRunAt, undefined, t('neverRun'))}`),
             job.lastError ? h('span', { className: 'pac-job-error', role: 'status' }, job.lastError) : null))),
@@ -1866,23 +1967,19 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
             h('span', null, `${t('historyGroup')}: ${progress.history?.dsh?.imported ?? 0} ${t('records')}`),
             h('span', null, `${t('memoryGroup')}: ${progress.memory?.counts?.reduce((sum, item) => sum + item.count, 0) ?? 0} ${t('records')}`),
             h('span', null, `${t('inboxGroup')}: ${progress.inbox?.counts?.reduce((sum, item) => sum + item.count, 0) ?? 0} ${t('records')}`))),
-        groups.map(group => h('details', { className: 'pac-settings-group', key: group.title, open: expanded[group.title] ?? false, onToggle: event => settings.toggleSection(group.title, event.currentTarget.open) },
+        groups.map(group => h('details', { className: 'pac-settings-group', key: group.title, 'data-settings-section': group.title, open: expanded[group.title] ?? false, onToggle: event => settings.toggleSection(group.title, event.currentTarget.open) },
           h('summary', { className: 'pac-settings-group-heading' }, h('span', { className: 'pac-settings-group-copy' }, h('span', { className: 'pac-settings-group-title' }, t(group.title)), h('span', { className: 'pac-settings-group-description' }, t(`${group.title}Hint`))), h(IconChevronRightOutlineRegular, { size: 16, className: 'pac-settings-group-chevron' })),
           h('div', { className: 'pac-settings-group-body' },
-          group.title === 'mainSessionGroup' ? h(MainSessionControls, { t, reset, settings, title: draft.mainSessionTitle, invalid: formErrors.mainSessionTitle, disabled: busy || saving }) : null,
-          group.title === 'workerGroup' ? h(React.Fragment, null,
-            status?.workerMigration?.warnings?.length ? h('p',{className:'pac-settings-status error',role:'status'},t('workerMigrationWarning').replace('{items}',status.workerMigration.warnings.join(', '))) : null,
-            draft.codexWorkerEnabled && status?.workers?.codex ? h('p',{className:'pac-settings-description'},t('workerReadiness'),': ',[!status.workers.codex.connectionEnabled&&t('workerConnectionOff'),!status.workers.codex.newEnabled&&t('workerNewOff'),!status.workers.codex.resumeEnabled&&t('workerResumeOff')].filter(Boolean).join(' · ')||t(status.workers.codex.connecting?'workerConnecting':status.workers.codex.connectionError?'workerConnectionFailed':status.workers.codex.connected?'workerReady':'workerDisconnected')) : null,
-            draft.codexWorkerEnabled && status?.workers?.codex?.connectionError ? h('p', {className:'pac-settings-status error',role:'alert'},status.workers.codex.connectionError) : null,
-            draft.codexWorkerEnabled && status?.workers?.codex && (!status.workers.codex.connected || status.workers.codex.connectionError) ? h('div', {className:'pac-settings-actions'}, h(Button, {size:'sm',variant:'outline',type:'button',disabled:busy || saving || status.workers.codex.connecting,onClick:()=>settings.toggleCodex(true)},t('workerReconnect'))) : null,
-            h('div', { className: 'pac-settings-toggle-row' }, h('span', { className: 'pac-settings-label' }, t('codexWorkerEnabled'), h('span', { className: 'pac-settings-hint' }, t('codexWorkerHint'))), h(Switch, { checked: draft.codexWorkerEnabled, disabled: busy || saving, label: t('codexWorkerEnabled'), onChange: settings.toggleCodex })),
-            codexBusy ? h('p', { className: 'pac-settings-status', role: 'status' }, t(codexBusy === 'enabling' ? 'codexEnabling' : 'codexDisabling')) : null,
-            codexMessage ? h('p', { className: 'pac-settings-status', role: 'status' }, codexMessage) : null,
-            codexError ? h('p', { className: 'pac-settings-status error', role: 'alert' }, `${t('settingsSaveError')}: ${codexError}`) : null) : null,
+          group.title === 'mainSessionGroup' ? h(MainSessionControls, { id: `${idPrefix}-mainSessionTitle`, t, reset, settings, title: draft.mainSessionTitle, invalid: formErrors.mainSessionTitle, disabled: busy || saving }) : null,
           group.enabled ? h('div', { className: 'pac-settings-toggle-row' }, h('span', { className: 'pac-settings-label' }, t(group.enabledLabel)), h(Switch, { checked: draft[group.enabled], disabled: busy, label: t(group.enabledLabel), onChange: value => update(group.enabled, value) })) : null,
           (group.toggles ?? []).map(([key, label]) => h('div', { className: 'pac-settings-toggle-row', key }, renderLabel(key, label), h(Switch, { checked: draft[key], disabled: busy, label: t(label), onChange: value => update(key, value) }))),
           group.fields.map(renderField),
-          group.title === 'analysisGroup' ? h('div', { className: 'pac-settings-row' },
+          group.policy ? h('div', { className: 'pac-settings-row' },
+            renderLabel(group.policy, group.policy, `${idPrefix}-${group.policy}`),
+            h(SettingsSelect, { id: `${idPrefix}-${group.policy}`, label: t(group.policy), describedBy: `${idPrefix}-${group.policy}-hint`, value: draft[group.policy], options: policyOptionsFor('dsh_subagent', draft[group.policy]).map(option => option.id ? option : { ...option, label: t('settingsUseDefaultModel') }), disabled: busy, invalid: !!formErrors[group.policy], onChange: value => update(group.policy, value) }),
+            formErrors[group.policy] ? h('p', { className: 'pac-settings-field-error', role: 'alert' }, formErrors[group.policy]) : null) : null,
+          group.title === 'modelPoliciesGroup' ? renderStructured('modelPolicies') : null,
+          group.title === 'modelPoliciesGroup' ? h('div', { className: 'pac-settings-row' },
             h('div', null,
               h('label', { className: 'pac-settings-label', htmlFor: `${idPrefix}-defaultLanguage` }, t('defaultLanguage')),
               h('p', { id: `${idPrefix}-defaultLanguageHint`, className: 'pac-settings-description' }, t('defaultLanguageHint'))),
@@ -1891,7 +1988,31 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
               disabled: busy, onChange: value => update('defaultLanguage', value) })) : null,
           group.title === 'wechatGroup' ? h(WechatControls, { t, openMain: () => { close(); ctx.layout.selectPanel(PANEL); } }) : null,
           group.title === 'workerGroup' ? h(React.Fragment, null,
-            renderStructured('dshWorkerPresets'),
+            status?.workerMigration?.warnings?.length ? h('p',{className:'pac-settings-status error',role:'status'},t('workerMigrationWarning').replace('{items}',status.workerMigration.warnings.join(', '))) : null,
+            h('details', { className: 'pac-settings-advanced' },
+              h('summary', null, h(IconChevronRightOutlineRegular, { size: 14 }), t('workerDsh')),
+              h('div', { className: 'pac-settings-toggle-row' }, renderLabel('dshWorkerEnabled', 'dshWorkerEnabled'),
+                h(Switch, { checked: draft.dshWorkerEnabled, disabled: busy, label: t('dshWorkerEnabled'), onChange: value => update('dshWorkerEnabled', value) })),
+              renderStructured('dshWorkerPresets')),
+            h('details', { className: 'pac-settings-advanced' },
+              h('summary', null, h(IconChevronRightOutlineRegular, { size: 14 }), t('workerCodex')),
+              draft.codexWorkerEnabled && status?.workers?.codex ? h('p',{className:'pac-settings-description'},t('workerReadiness'),': ',[!status.workers.codex.connectionEnabled&&t('workerConnectionOff'),!status.workers.codex.newEnabled&&t('workerNewOff'),!status.workers.codex.resumeEnabled&&t('workerResumeOff')].filter(Boolean).join(' · ')||t(status.workers.codex.connecting?'workerConnecting':status.workers.codex.connectionError?'workerConnectionFailed':status.workers.codex.connected?'workerReady':'workerDisconnected')) : null,
+              draft.codexWorkerEnabled && status?.workers?.codex?.connectionError ? h('p', {className:'pac-settings-status error',role:'alert'},status.workers.codex.connectionError) : null,
+              draft.codexWorkerEnabled && status?.workers?.codex && (!status.workers.codex.connected || status.workers.codex.connectionError) ? h('div', {className:'pac-settings-actions'}, h(Button, {size:'sm',variant:'outline',type:'button',disabled:busy || saving || status.workers.codex.connecting,onClick:()=>settings.toggleCodex(true)},t('workerReconnect'))) : null,
+              h('div', { className: 'pac-settings-toggle-row' }, h('span', { className: 'pac-settings-label' }, t('codexWorkerEnabled'), h('span', { className: 'pac-settings-hint' }, t('codexWorkerHint'))), h(Switch, { checked: draft.codexWorkerEnabled, disabled: busy || saving, label: t('codexWorkerEnabled'), onChange: settings.toggleCodex })),
+              h('div', { className: 'pac-settings-toggle-row' }, h('span', { className: 'pac-settings-label' }, t('codexHistoryEnabled'), h('span', { className: 'pac-settings-hint' }, t('codexHistoryEnabledHint'))), h(Switch, { checked: draft.codexHistoryEnabled, disabled: busy || saving, label: t('codexHistoryEnabled'), onChange: value => settings.toggleCodex(value, 'history') })),
+              codexBusy ? h('p', { className: 'pac-settings-status', role: 'status' }, t(codexBusy)) : null,
+              codexMessage ? h('p', { className: 'pac-settings-status', role: 'status' }, codexMessage) : null,
+              codexError ? h('p', { className: 'pac-settings-status error', role: 'alert' }, `${t('settingsSaveError')}: ${codexError}`) : null,
+              h('details', { className: 'pac-settings-advanced' },
+                h('summary', null, h(IconChevronRightOutlineRegular, { size: 14 }), t('inboxGroup')),
+                h('div', { className: 'pac-settings-toggle-row' }, renderLabel('inboxRetryEnabled', 'inboxEnabled'), h(Switch, { checked: draft.inboxRetryEnabled, disabled: busy, label: t('inboxEnabled'), onChange: value => update('inboxRetryEnabled', value) })),
+                ['inboxRetryIntervalMs','inboxBatchSize','inboxRetryLimit','inboxRetryBudgetMs'].map(renderField)),
+              !draft.codexHistoryEnabled ? h('div', { className: 'pac-settings-actions' },
+                h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || saving, onClick: () => {
+                  if (window.confirm(t('codexPurgeConfirm'))) void settings.toggleCodex(false, 'purge');
+                } }, t('codexPurge'))) : null),
+            renderStructured('defaultWorkerPriority'),
             h('div', { className: 'pac-settings-workspace-roots' },
               h('label', { className: 'pac-settings-label', htmlFor: `${idPrefix}-allowedWorkspaceRoots` }, t('allowedWorkspaceRoots')),
               h('p', { className: 'pac-settings-description', id: `${idPrefix}-allowedWorkspaceRoots-hint` }, t('allowedWorkspaceRootsHint')),
@@ -1899,15 +2020,17 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
               formErrors.allowedWorkspaceRoots ? h('p', { id: `${idPrefix}-allowedWorkspaceRoots-error`, className: 'pac-settings-field-error', role: 'alert' }, formErrors.allowedWorkspaceRoots) : null),
             h('details', { className: 'pac-settings-advanced' }, h('summary', null, h(IconChevronRightOutlineRegular, { size: 14 }), t('settingsAdvanced')),
               (group.advancedToggles ?? []).map(([key, label]) => h('div', { className: 'pac-settings-toggle-row', key }, renderLabel(key, label), h(Switch, { checked: draft[key], disabled: busy, label: t(label), onChange: value => update(key, value) }))),
-              group.advanced.map(renderField), ...['dsh_standard','dsh_cordis','codex'].map(priority=>h('div',{className:'pac-settings-row',key:priority},h('label',{className:'pac-settings-label'},t({dsh_standard:'workerPriorityStandard',dsh_cordis:'workerPriorityCordis',codex:'codexWorkerEnabled'}[priority]),' · ',t('modelPolicies')),h(SettingsSelect,{label:t('modelPolicies'),value:draft.workerModelPolicies[priority]??'',options:policyOptionsFor(priority==='codex'?'codex':'dsh_subagent',draft.workerModelPolicies[priority]),disabled:busy,onChange:value=>update('workerModelPolicies',{...draft.workerModelPolicies,[priority]:value})}))), renderStructured('modelPolicies'))) : null,
-          group.title === 'analysisGroup' ? h('details', { className: 'pac-settings-advanced' }, h('summary', null, h(IconChevronRightOutlineRegular, { size: 14 }), t('settingsAdvanced')),
-            h('div', { className: 'pac-settings-row' }, renderLabel('backgroundModelPolicy', 'backgroundModelPolicy', `${idPrefix}-backgroundModelPolicy`),
-              h(SettingsSelect, { id: `${idPrefix}-backgroundModelPolicy`, label: t('backgroundModelPolicy'), value: draft.backgroundModelPolicy, options: policyOptionsFor('dsh_subagent', draft.backgroundModelPolicy), disabled: busy, invalid: !!formErrors.backgroundModelPolicy, onChange: value => update('backgroundModelPolicy', value) })),
-            group.advanced.filter(key => key !== 'backgroundModelPolicy').map(renderField)) : null,
-          group.title !== 'workerGroup' && group.title !== 'analysisGroup' && group.advanced.length ? h('details', { className: 'pac-settings-advanced' }, h('summary', null, h(IconChevronRightOutlineRegular, { size: 14 }), t('settingsAdvanced')), group.advanced.map(renderField)) : null))),
+              group.advanced.map(renderField), ...['dsh_standard','dsh_cordis','codex'].map(priority => {
+                const key = `workerModelPolicy-${priority}`;
+                const label = `${t({dsh_standard:'workerPriorityStandard',dsh_cordis:'workerPriorityCordis',codex:'workerCodex'}[priority])} · ${t('modelPolicies')}`;
+                return h('div', { className:'pac-settings-row', key:priority }, h('label', { className:'pac-settings-label' }, label),
+                  h(SettingsSelect, { id: `${idPrefix}-${key}`, label, invalid: !!formErrors[key], value:draft.workerModelPolicies[priority]??'', options:policyOptionsFor(priority==='codex'?'codex':'dsh_subagent',draft.workerModelPolicies[priority]), disabled:busy, onChange:value=>settings.edit({ workerModelPolicies: { ...draft.workerModelPolicies, [priority]: value } }, true, key) }),
+                  formErrors[key] ? h('p', { className: 'pac-settings-field-error', role: 'alert' }, formErrors[key]) : null);
+              }))) : null,
+          group.title !== 'workerGroup' && group.advanced.length ? h('details', { className: 'pac-settings-advanced' }, h('summary', null, h(IconChevronRightOutlineRegular, { size: 14 }), t('settingsAdvanced')), group.advanced.map(renderField)) : null))),
         h('div', { className: 'pac-settings-footer' },
           h('p', { className: 'pac-settings-description' }, t('settingsRestoreHint')),
-          h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || saving || !defaults || JSON.stringify({ ...draft, codexWorkerEnabled: defaults.codexWorkerEnabled }) === JSON.stringify(defaults), onClick: () => { if (window.confirm(t('settingsRestoreConfirm'))) settings.restore(); } }, t('settingsRestore')))));
+          h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || saving || !defaults || Object.keys(defaults).every(key => codexSettingKeys.includes(key) || JSON.stringify(draft[key]) === JSON.stringify(defaults[key])), onClick: () => { if (window.confirm(t('settingsRestoreConfirm'))) settings.restore(); } }, t('settingsRestore')))));
     }
 
     function memoryGraphData(records) {
@@ -1938,7 +2061,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       return { nodes: [...nodes.values()], edges };
     }
 
-    function MemoryGraph({ records, selected, onSelect, t }) {
+    function MemoryGraph({ graph, selected, onSelect, t }) {
       const canvasRef = React.useRef(null);
       const rendererRef = React.useRef(null);
       const selectionRef = React.useRef({ selected, onSelect });
@@ -1948,16 +2071,15 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         setError('');
         try {
           const renderer = createStarMapRenderer(canvasRef.current, {
-            graph: memoryGraphData(records),
+            graph,
             onSelect: record => selectionRef.current.onSelect(record),
-            labels: { memory: t('memoryRecord'), 'session-task': t('sessionTask'), entity: t('memoryEntity'), task: t('memoryTask') },
             reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
           });
           rendererRef.current = renderer;
           renderer.select(selectionRef.current.selected);
         } catch (failure) { setError(String(failure?.message || failure)); }
         return () => { rendererRef.current?.dispose(); rendererRef.current = null; };
-      }, [records, t]);
+      }, [graph]);
       React.useEffect(() => { rendererRef.current?.select(selected); }, [selected]);
       return h(React.Fragment, null,
         h('canvas', { ref: canvasRef, className: 'pac-memory-graph', 'aria-hidden': 'true' }),
@@ -1968,11 +2090,42 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       const date = new Date(value);
       return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 23);
     }
+
+    const memoryRangeStorageKey = 'personal-agent-core.memoryBrowseDays';
+    const memoryRanges = [[1, 'memoryToday'], [7, 'memoryLast7Days'], [30, 'memoryLast30Days']];
+    function memoryDateRange(days) {
+      const to = new Date();
+      to.setHours(23, 59, 59, 999);
+      const from = new Date(to);
+      from.setDate(from.getDate() - days + 1);
+      from.setHours(0, 0, 0, 0);
+      return { days, from: localDateTime(from), to: localDateTime(to) };
+    }
+    function saveMemoryRange(days) {
+      try {
+        if (days === null) window.localStorage.removeItem(memoryRangeStorageKey);
+        else window.localStorage.setItem(memoryRangeStorageKey, String(days));
+      } catch (error) {
+        // Browsing still works when browser storage is unavailable.
+      }
+    }
+    function defaultMemoryFilters() {
+      let days;
+      try {
+        days = Number(window.localStorage.getItem(memoryRangeStorageKey));
+      } catch (error) {
+        days = 30;
+      }
+      if (!memoryRanges.some(([value]) => value === days)) days = 30;
+      return { type: 'all', query: '', state: '', sourceSystem: '', rawSearch: false, ...memoryDateRange(days) };
+    }
     function MemoryBrowser({ t, escapeSelectionRef }) {
-      const defaults = { type: 'all', query: '', state: '', sourceSystem: '', from: '', to: '', rawSearch: false };
       const types = [['all','memoryAll'],['session-task','sessionTask'],['memory','memoryRecord'],['entity','memoryEntity'],['relation','memoryRelation'],['task','memoryTask']];
       const states = ['candidate','user-stated','confirmed','superseded','retracted','source','recorded','open','active','waiting','completed','cancelled','merged'];
-      const [filters, setFilters] = React.useState(defaults);
+      const [filters, setFilters] = React.useState(defaultMemoryFilters);
+      const ordinarySearch = React.useRef(null);
+      const managingCandidates = filters.type === 'candidates';
+      const stateLabel = state => state === 'retracted' ? t('memoryInactive') : state || '';
       const [drawer, setDrawer] = React.useState(null);
       const drawerTabsRef = React.useRef(null);
       const detailPanelRef = React.useRef(null);
@@ -1982,7 +2135,9 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       }, [drawer]);
       const [records, setRecords] = React.useState([]);
       const [graphRecords,setGraphRecords]=React.useState([]);
+      const graph = React.useMemo(() => memoryGraphData(graphRecords), [graphRecords]);
       const listVersion=React.useRef(null);
+      const appliedFilters = React.useRef(filters);
       const [queryRange,setQueryRange]=React.useState(null);
       const [supplementary,setSupplementary]=React.useState([]);
       const [coverage,setCoverage]=React.useState(null);
@@ -1992,6 +2147,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       const [selected, setSelected] = React.useState(null);
       const [detail, setDetail] = React.useState(null);
       const [detailLoading, setDetailLoading] = React.useState(false);
+      const [detailError, setDetailError] = React.useState('');
       const [content, setContent] = React.useState('');
       const [memoryKind, setMemoryKind] = React.useState('fact');
       const [predicate, setPredicate] = React.useState('');
@@ -2018,6 +2174,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       const initializationRunning = React.useRef(false);
       const busy = mutationBusy || initialization?.running === true;
       const [error, setError] = React.useState('');
+      const [listError, setListError] = React.useState(null);
       const [message, setMessage] = React.useState('');
       const listRequest = React.useRef(null);
       const detailRequest = React.useRef(null);
@@ -2030,28 +2187,38 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
 
       const dateValue = value => value ? new Date(value).toLocaleString() : '';
       const titleOf = value => value?.title || value?.content || value?.name || value?.objective || value?.title || `${value?.type || ''} ${value?.id || ''}`;
-      const load = async (query, { append = false } = {}) => {
+      const load = async ({ days, ...query }, { append = false } = {}) => {
         listRequest.current?.abort();
         const controller = new AbortController();
         listRequest.current = controller;
-        setLoading(true); setError('');
+        setLoading(true); setListError(null);
         try {
           const nextOffset = append ? offset : 0;
           const result = await requestMemory('GET', { ...query, version:append?listVersion.current:undefined, source: query.sourceSystem, sourceSystem: undefined, from: query.from ? new Date(query.from).toISOString() : '', to: query.to ? new Date(query.to).toISOString() : '', limit: 100, offset: nextOffset }, undefined, controller.signal);
           if (controller.signal.aborted) return;
+          appliedFilters.current = { ...query, days };
           listVersion.current=result.version;setQueryRange(result.range);
           setRecords(current => append ? [...new Map([...current, ...(result.records || [])].map(record=>[record.type+':'+record.id,record])).values()] : (result.records || []));
           setGraphRecords(current=>append?[...new Map([...current,...(result.graphRecords||[])].map(item=>[item.type+':'+item.id,item])).values()]:(result.graphRecords||[]));
           setSupplementary(current=>append?[...new Map([...current,...result.supplementary].map(record=>[record.id,record])).values()]:result.supplementary);setCoverage(result.coverage);
           setOffset(result.nextOffset); setHasMore(result.hasMore === true); setIndex(result.index || null);
-        } catch (failure) { if (!controller.signal.aborted) setError(String(failure?.message || failure || t('memoryOperationError'))); }
+        } catch (failure) {
+          if (!controller.signal.aborted) setListError({ filters: { ...query, days }, message: String(failure?.message || failure) });
+        }
         finally { if (!controller.signal.aborted) setLoading(false); }
       };
-      React.useEffect(() => { void load(defaults); }, []);
+      const resetFilters = () => {
+        const next = defaultMemoryFilters();
+        ordinarySearch.current = null;
+        setFilters(next);
+        appliedFilters.current = next;
+        return load(next);
+      };
+      React.useEffect(() => { void load(filters); }, []);
 
       const clearMemoryView = () => {
         listRequest.current?.abort(); detailRequest.current?.abort();
-        setError(''); setMessage('');
+        setError(''); setMessage(''); setListError(null); setDetailError('');
         setRecords([]); setGraphRecords([]);setSupplementary([]);setCoverage(null); setIndex(null); setSelected(null); setDetail(null); setHasMore(false); setOffset(0); setLoading(false); setDetailLoading(false);
       };
       React.useEffect(() => {
@@ -2068,7 +2235,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
             if (!active || controller.signal.aborted) return;
             setInitialization(value); setInitializationError('');
             if (value.running && !initializationRunning.current) clearMemoryView();
-            if (!value.running && initializationRunning.current) { setFilters(defaults); await load(defaults); }
+            if (!value.running && initializationRunning.current) await resetFilters();
             initializationRunning.current = value.running;
           } catch (failure) {
             if (active && !controller.signal.aborted) setInitializationError(String(failure?.message || failure));
@@ -2100,12 +2267,32 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         }
       };
 
-      const clearSelection = () => {
+      const clearSelection = (focusMap = true) => {
         if (mutationRequest.current) return true;
         detailRequest.current?.abort(); detailRequest.current = null;
-        setSelected(null); setDetail(null); setDetailLoading(false); setDrawer(null); setError('');
-        mapRef.current?.focus();
+        setSelected(null); setDetail(null); setDetailLoading(false); setDrawer(null); setError(''); setDetailError('');
+        if (focusMap !== false) mapRef.current?.focus();
         return true;
+      };
+      const toggleCandidates = () => {
+        if (mutationRequest.current) return;
+        clearSelection(false);
+        setDrawer('search');
+        setMessage('');
+        setRecords([]); setGraphRecords([]); setSupplementary([]); setHasMore(false); setQueryRange(null);
+        if (managingCandidates) {
+          const previous = ordinarySearch.current;
+          ordinarySearch.current = null;
+          setFilters(previous.draft);
+          appliedFilters.current = previous.applied;
+          void load(previous.applied);
+        } else {
+          ordinarySearch.current = { draft: filters, applied: appliedFilters.current };
+          const next = { type: 'candidates', query: '', state: 'candidate', sourceSystem: '', from: '', to: '', rawSearch: false, days: null };
+          setFilters(next);
+          appliedFilters.current = next;
+          void load(next);
+        }
       };
       if (escapeSelectionRef) escapeSelectionRef.current = selected ? clearSelection : null;
       const choose = async (record, refresh = false) => {
@@ -2114,7 +2301,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         detailRequest.current?.abort();
         const controller = new AbortController();
         detailRequest.current = controller;
-        setSelected(record); setDetail(null); setDetailLoading(true); setError(''); setDrawer('detail');
+        setSelected(record); setDetail(null); setDetailLoading(true); setError(''); setDetailError(''); setDrawer('detail');
         if (record.type === 'relation' && record.derived) {
           setDetail({ ...record, from: { kind: record.fromKind, id: record.fromId, object: { title: record.fromLabel } }, to: { kind: record.toKind, id: record.toId, object: { title: record.toLabel } } });
           setDetailLoading(false); return;
@@ -2140,10 +2327,21 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
           setExperienceNote(source?.note || '');
           setExperienceTags(Array.isArray(source?.tags) ? source.tags.join(', ') : '');
           setExperienceEntityIds(Array.isArray(source?.associatedEntityIds) ? source.associatedEntityIds : []);
-        } catch (failure) { if (!controller.signal.aborted) { setError(String(failure?.message || failure || t('memoryOperationError'))); } }
+        } catch (failure) { if (!controller.signal.aborted) setDetailError(String(failure?.message || failure)); }
         finally { if (!controller.signal.aborted) setDetailLoading(false); }
       };
       const update = (key, value) => setFilters(current => ({ ...current, [key]: value }));
+      const updateDate = (key, value) => {
+        saveMemoryRange(null);
+        setFilters(current => ({ ...current, [key]: value, days: null }));
+      };
+      const selectRange = days => {
+        saveMemoryRange(days);
+        const next = { ...filters, ...memoryDateRange(days) };
+        setFilters(next);
+        setMessage('');
+        void load(next);
+      };
       const mutate = async (body, clear = false) => {
         if (mutationRequest.current) return null;
         const controller = new AbortController();
@@ -2152,7 +2350,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         try {
           const value = await requestMemory('POST', {}, body, controller.signal);
           if (controller.signal.aborted) return null;
-          await load(filters);
+          await load(appliedFilters.current);
           if (controller.signal.aborted) return null;
           if (clear) { setSelected(null); setDetail(null); }
           else if (selected) await choose(selected, true);
@@ -2163,7 +2361,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       const object = detail?.task || detail;
       const kind = selected?.type;
       const input = (label, value, onChange, type = 'text') => h('label', { className: 'pac-memory-field' }, t(label), h('input', { className: 'pac-memory-edit-input', type, step: type === 'datetime-local' ? '0.001' : undefined, value, disabled: busy, onChange: event => onChange(event.currentTarget.value) }));
-      const button = (label, action, primary = false) => h(Button, { size: 'sm', variant: primary ? 'primary' : 'outline', type: 'button', className: label === 'memoryDelete' ? 'pac-memory-danger' : undefined, disabled: busy, onClick: action }, t(label));
+      const button = (label, action, primary = false, title) => h(Button, { size: 'sm', variant: primary ? 'primary' : 'outline', type: 'button', className: label === 'memoryDelete' ? 'pac-memory-danger' : undefined, disabled: busy, onClick: action, title }, t(label));
       const saveEntity = () => {
         const values = Object.fromEntries(attributes.filter(row => row.name.trim()).map(row => {
           let value = row.value;
@@ -2204,42 +2402,50 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         ['task', 'memoryTask', index?.tasks || 0, '#ff8fc7']
       ];
       const total = stats.reduce((sum, item) => sum + item[2], 0);
-      const heading = (label, micro, children) => h('h2', { className: 'pac-memory-hud-heading' }, t(label), h('em', { className: 'pac-memory-micro' }, t(micro)), children);
+      const heading = (label, micro, children) => h('h2', { className: 'pac-memory-hud-heading' }, h('span', null, t(label)), micro ? h('em', { className: 'pac-memory-micro' }, t(micro)) : null, children);
       const closeDrawer = () => h(Button, { size: 'sm', variant: 'outline', type: 'button', className: 'pac-memory-drawer-close', onClick: () => { drawerTabsRef.current?.querySelector('[data-panel=' + drawer + ']')?.focus(); setDrawer(null); } }, t('memoryHidePanel'));
       return h(React.Fragment, null,
         h('section', { ref: mapRef, tabIndex: -1, className: 'pac-memory-map', 'aria-label': t('memoryRelations') },
-          h(MemoryGraph, { records:graphRecords, selected, t, onSelect: record => void choose(record) })),
+          h(MemoryGraph, { graph, selected, t, onSelect: record => void choose(record) })),
         h('nav', { ref: drawerTabsRef, className: 'pac-memory-drawer-tabs', 'aria-label': t('memoryPanels') },
           [['search', 'memorySearch'], ['detail', 'memoryDetails']].map(([value, label]) => h(Button, { size: 'sm', variant: 'outline', type: 'button', key: value, 'data-panel': value, 'aria-controls': 'pac-memory-' + value, 'aria-expanded': drawer === value, onClick: () => setDrawer(current => current === value ? null : value) }, t(label)))),
         h('aside', { id: 'pac-memory-search', className: 'pac-memory-hud pac-memory-browser' + (drawer === 'search' ? ' is-open' : ''), 'aria-label': t('memorySearchLabel') },
           h('section', { className: 'pac-memory-card pac-memory-search-card' },
             heading('memorySearch', 'memorySearchMicro', closeDrawer()),
-            h('form', { className: 'pac-memory-filter', onSubmit: querySubmit },
+            managingCandidates ? null : h('form', { className: 'pac-memory-filter', onSubmit: querySubmit },
               input('memorySearchLabel', filters.query, value => update('query', value)),
               h('label', { className: 'pac-memory-field' }, t('memoryType'), h('select', { value: filters.type, disabled: busy, onChange: event => update('type', event.currentTarget.value) }, types.map(([value, label]) => h('option', { value, key: value }, t(label))))),
               h('details', { className: 'pac-memory-advanced' }, h('summary', null, h(Glyph, { name: 'chevron' }), t('memoryAdvancedFilters')),
                 h('label', {className:'pac-memory-field'},h('span',null,h('input',{type:'checkbox',checked:filters.rawSearch,disabled:busy,onChange:event=>{const next={...filters,rawSearch:event.currentTarget.checked};setFilters(next);void load(next)}}),t('rawSearch')),h('small',null,t('rawSearchHint'))),
                 h('div', { className: 'pac-memory-filter-grid' },
-                  h('label', { className: 'pac-memory-field' }, t('memoryState'), h('select', { value: filters.state, disabled: busy, onChange: event => update('state', event.currentTarget.value) }, h('option', { value: '' }, t('memoryAnyState')), states.map(value => h('option', { value, key: value }, value)))),
+                  h('label', { className: 'pac-memory-field' }, t('memoryState'), h('select', { value: filters.state, disabled: busy, onChange: event => update('state', event.currentTarget.value) }, h('option', { value: '' }, t('memoryAnyState')), states.map(value => h('option', { value, key: value }, stateLabel(value))))),
                   h('label', { className: 'pac-memory-field' }, t('memorySource'), h('select', { value: filters.sourceSystem, disabled: busy, onChange: event => update('sourceSystem', event.currentTarget.value) }, h('option', { value: '' }, t('memoryAnySource')), ['dsh','codex','personal-agent','operator'].map(value => h('option', { value, key: value }, value)))),
-                  input('memoryFrom', filters.from, value => update('from', value), 'datetime-local'),
-                  input('memoryTo', filters.to, value => update('to', value), 'datetime-local'))),
+                  h('div', { className: 'pac-memory-toolbar pac-memory-date-ranges', role: 'group', 'aria-label': t('memoryDateRange') },
+                    memoryRanges.map(([days, label]) => h(Button, { key: days, size: 'sm', variant: filters.days === days ? 'primary' : 'outline', type: 'button', 'aria-pressed': filters.days === days, disabled: busy, onClick: () => selectRange(days) }, t(label)))),
+                  input('memoryFrom', filters.from, value => updateDate('from', value), 'datetime-local'),
+                  input('memoryTo', filters.to, value => updateDate('to', value), 'datetime-local'))),
               filters.rawSearch?h(Button,{size:'sm',variant:'outline',type:'button',className:'pac-memory-record-meta',onClick:()=>{const next={...filters,rawSearch:false};setFilters(next);void load(next)}},t('rawSearch')+' ×'):null,
               h('div', { className: 'pac-memory-toolbar' },
                 h(Button, { size: 'sm', variant: 'primary', type: 'submit', disabled: loading || busy }, t('memorySearch')),
-                h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: loading || busy, onClick: () => { setFilters(defaults); void load(defaults); } }, t('memoryReset')))),
-            error ? h('p', { className: 'pac-memory-status error', role: 'alert' }, t('memoryOperationError') + ': ' + error, selected?h(Button,{size:'sm',variant:'outline',type:'button',onClick:()=>choose(selected,true)},t('retrySource')):null) : null,
+                h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: loading || busy, onClick: () => void resetFilters() }, t('memoryReset')))),
+            h('div', { className: 'pac-memory-toolbar pac-memory-candidates' },
+              h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || loading && !managingCandidates, onClick: toggleCandidates }, t(managingCandidates ? 'memoryCandidatesExit' : 'memoryCandidates'))),
+            error ? h('p', { className: 'pac-memory-status error', role: 'alert' }, t('memoryOperationError') + ': ' + error) : null,
             message ? h('p', { className: 'pac-memory-status', role: 'status' }, message) : null,
             busy ? h('p', { className: 'pac-memory-status', role: 'status' }, t('memoryBusy')) : null),
           h('section', { className: 'pac-memory-card pac-memory-results-card' },
-            queryRange?.from?h('p',{className:'pac-memory-record-meta'},t('memoryFrom')+': '+dateValue(queryRange.from)+(queryRange.to?' · '+t('memoryTo')+': '+dateValue(queryRange.to):'')):null,
-            heading('memoryResults', 'memoryResultsMicro', h('span', { className: 'pac-memory-counter' }, records.length + (hasMore ? '+' : ''))),
+            queryRange?.from || queryRange?.to ? h('p', { className: 'pac-memory-record-meta' },
+              [['memoryFrom', queryRange.from], ['memoryTo', queryRange.to]].filter(([, value]) => value).map(([key, value]) => t(key) + ': ' + dateValue(value)).join(' · ')) : null,
+            heading(managingCandidates ? 'memoryCandidates' : 'memoryResults', managingCandidates ? null : 'memoryResultsMicro', h('span', { className: 'pac-memory-counter' }, records.length + (hasMore ? '+' : ''))),
+            listError ? h('div', { className: 'pac-memory-status error', role: 'alert' },
+              h('p', null, t('memoryListError') + ' · ' + listError.message),
+              h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || loading, onClick: () => void load(listError.filters) }, t('memoryRetryList'))) : null,
             h('div', { className: 'pac-memory-results', 'aria-busy': loading },
               loading && !records.length ? h('p', { className: 'pac-memory-empty', role: 'status' }, t('settingsLoading')) : records.length ? h('ul', { className: 'pac-memory-records' }, records.map(record => h('li', { key: record.type + ':' + record.id }, h('button', {
                 className: 'pac-memory-record', type: 'button', 'data-kind': record.type, disabled: busy, 'aria-current': kind === record.type && selected?.id === record.id, onClick: () => void choose(record)
-              }, h('span', { className: 'pac-memory-record-title' }, titleOf(record)), h('span', { className: 'pac-memory-record-meta' }, (record.matchCount?t('rawMatches')+': '+record.matchCount+' · ':'')+t(types.find(([value]) => value === record.type)?.[1] || 'memoryRecord') + ' · ' + (record.state || '') + ' · ' + dateValue(record.recordedAt || record.updatedAt))),record.matches?.[0]?.evidenceId?h(Button,{size:'sm',variant:'outline',type:'button',onClick:()=>choose({id:record.matches[0].evidenceId,type:'experience'})},t('rawMatches')):null))) : h('div', { className: 'pac-memory-empty' }, t('memoryNoResults'), !filters.rawSearch?h(Button,{size:'sm',variant:'outline',type:'button',onClick:()=>{const next={...filters,rawSearch:true};setFilters(next);void load(next)}},t('rawSearch')):null),
+              }, h('span', { className: 'pac-memory-record-title' }, titleOf(record)), h('span', { className: 'pac-memory-record-meta' }, (record.matchCount?t('rawMatches')+': '+record.matchCount+' · ':'')+t(types.find(([value]) => value === record.type)?.[1] || 'memoryRecord') + ' · ' + stateLabel(record.state) + ' · ' + dateValue(record.recordedAt || record.updatedAt))),record.matches?.[0]?.evidenceId?h(Button,{size:'sm',variant:'outline',type:'button',onClick:()=>choose({id:record.matches[0].evidenceId,type:'experience'})},t('rawMatches')):null))) : h('div', { className: 'pac-memory-empty' }, t('memoryNoResults'), !managingCandidates && !filters.rawSearch?h(Button,{size:'sm',variant:'outline',type:'button',onClick:()=>{const next={...filters,rawSearch:true};setFilters(next);void load(next)}},t('rawSearch')):null),
               supplementary.length?h('details',null,h('summary',null,h(Glyph,{name:'chevron'}),t('rawSupplementary')),supplementary.map(record=>h('button',{className:'pac-memory-link',type:'button',key:record.id,onClick:()=>choose(record)},record.content))):null,
-              hasMore ? h('button', { className: 'pac-memory-load-more', type: 'button', disabled: loading || busy, onClick: () => void load(filters, { append: true }) }, t('memoryLoadMore')) : null)),
+              hasMore && !listError ? h('button', { className: 'pac-memory-load-more', type: 'button', disabled: loading || busy, onClick: () => void load(appliedFilters.current, { append: true }) }, t('memoryLoadMore')) : null)),
           h('details', { className: 'pac-memory-card pac-memory-maintenance' }, h('summary', null, h(Glyph, { name: 'chevron' }), t('memoryMaintenance')), h('div', { className: 'pac-memory-actions' },
             button('memoryRebuild', () => void mutate({ action: 'rebuild-index' })),
             
@@ -2251,19 +2457,22 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
             initializationError ? h('p', { className: 'pac-memory-status error', role: 'alert' }, t('memoryInitializeStatusError') + ': ' + initializationError) : null)),
         h('div', { className: 'pac-memory-map-footer' },
           h('div', { className: 'pac-memory-legend' }, types.filter(([type]) => ['session-task','memory','entity','task'].includes(type)).map(([type, label]) => h('span', { key: type, 'data-kind': type }, t(label)))),
-          h('p',null,t('graphLoaded')+': '+memoryGraphData(graphRecords).nodes.length+' · '+t('memoryRelation')+': '+memoryGraphData(graphRecords).edges.length),
+          h('p',null,t('graphLoaded')+': '+graph.nodes.length+' · '+t('memoryRelation')+': '+graph.edges.length),
           h('p', null, t('memoryGraphControls')), h('p', { className: 'pac-memory-map-hint' }, t('memoryGraphHint')+' · '+t('graphContext'))),
         h('aside', { ref: detailPanelRef, tabIndex: -1, id: 'pac-memory-detail', className: 'pac-memory-hud pac-memory-inspector' + (drawer === 'detail' ? ' is-open' : ''), 'aria-label': t('memoryDetails') },
           h('section', { className: 'pac-memory-card pac-memory-composition' },
             heading('memoryComposition', 'memoryCompositionMicro'),
             h('div', { className: 'pac-memory-mixbar', 'aria-hidden': 'true' }, stats.map(([type, label, count, color]) => h('span', { key: type, style: { '--pac-node': color, width: (total ? count / total * 100 : 0) + '%' } }))),
-            stats.map(([type, label, count, color]) => h('button', { type: 'button', key: type, className: 'pac-memory-stat', disabled: busy || loading, style: { '--pac-node': color }, 'aria-pressed': filters.type === type, onClick: () => { const next = { ...filters, type }; setFilters(next); void load(next); } }, t(label), h('b', null, count.toLocaleString()))),
-            h('p', { className: 'pac-memory-index' }, index ? t('needsReview')+': '+index.needsReview+' · '+t('memorySessions')+': '+index.sessions+' · '+t('historyCoverage')+': '+(coverage?.sessionsPending??0)+' · '+t('memoryIndex') + ': ' + t('memoryExperience') + ' ' + index.indexedExperiences + '/' + index.experiences + ' · ' + t('memoryRecord') + ' ' + index.indexedMemories + '/' + index.memories : t('settingsLoading'))),
+            stats.map(([type, label, count, color]) => h('button', { type: 'button', key: type, className: 'pac-memory-stat', disabled: busy || loading || managingCandidates, style: { '--pac-node': color }, 'aria-pressed': filters.type === type, onClick: () => { const next = { ...filters, type }; setFilters(next); void load(next); } }, t(label), h('b', null, count.toLocaleString()))),
+            h('p', { className: 'pac-memory-index' }, index ? t('memorySessions')+': '+index.sessions+' · '+t('historyCoverage')+': '+(coverage?.sessionsPending??0)+' · '+t('memoryIndex') + ': ' + t('memoryExperience') + ' ' + index.indexedExperiences + '/' + index.experiences + ' · ' + t('memoryRecord') + ' ' + index.indexedMemories + '/' + index.memories : t('settingsLoading'))),
           h('section', { className: 'pac-memory-card pac-memory-detail-card', 'aria-busy': detailLoading },
             heading('memoryDetails', 'memoryDetailMicro', h(React.Fragment, null, selected ? h(Button, { size: 'sm', variant: 'outline', type: 'button', className: 'pac-memory-clear-selection', disabled: busy, onClick: clearSelection, title: t('memoryClearSelectionHint') }, t('memoryClearSelection')) : null, closeDrawer())),
+            detailError ? h('div', { className: 'pac-memory-status error', role: 'alert' },
+              h('p', null, t('memoryDetailError') + ' · ' + detailError),
+              h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || detailLoading, onClick: () => void choose(selected) }, t('retry'))) : null,
           !detail || detail.id!==selected?.id && detail.task?.taskId!==selected?.id ? h('p', { className: 'pac-memory-empty', role: detailLoading ? 'status' : undefined }, t(detailLoading ? 'settingsLoading' : 'memoryDetails')) : h('article', { className: 'pac-memory-detail' },
             h('h3', { className: 'pac-memory-inspector-title' }, kind === 'experience' ? t('memoryExperience') : kind === 'relation' ? t('memoryRelation') + ' · ' + object.relation : titleOf(object)),
-            kind === 'relation' ? null : h('p', { className: 'pac-memory-inspector-meta' }, `${t('status')}: ${object.state || object.task_state || object.memory_state || selected?.state || ''} · ${dateValue(object.recordedAt || object.updatedAt || object.source?.occurredAt)}`),
+            kind === 'relation' ? null : h('p', { className: 'pac-memory-inspector-meta' }, `${t('status')}: ${stateLabel(object.state || object.task_state || object.memory_state || selected?.state)} · ${dateValue(object.recordedAt || object.updatedAt || object.source?.occurredAt)}`),
             kind === 'session-task' ? h(React.Fragment,null,h('p',{className:'pac-memory-detail-content'},object.content),h('h3',null,t('memoryProcess')),h('p',{className:'pac-memory-detail-content'},object.summary),h('p',{className:'pac-memory-record-meta'},t('session')+': '+object.sessionId),h('h3',null,t('memoryEntity')),(object.entities||[]).map(entity=>h('button',{className:'pac-memory-link',type:'button',key:entity.id,onClick:()=>choose({id:entity.id,type:'entity'})},entity.name)),h('h3',null,t('memoryRecord')),(object.memories||[]).map(memory=>h('button',{className:'pac-memory-link',type:'button',key:memory.id,onClick:()=>choose({id:memory.id,type:'memory'})},memory.content)),h('details',null,h('summary',null,h(Glyph,{name:'chevron'}),t('historyMessages')),(object.messages||[]).map(item=>h('button',{type:'button',className:'pac-memory-record',key:item.id,onClick:()=>choose({id:item.evidenceId,type:'experience'})},item.role+' · '+dateValue(item.occurredAt))),object.hasMore?h(Button,{size:'sm',variant:'outline',type:'button',disabled:detailLoading,onClick:async()=>{detailRequest.current?.abort();const controller=new AbortController();detailRequest.current=controller;setDetailLoading(true);try{const next=await requestMemory('GET',{sessionTaskId:object.id,version:object.version,offset:(object.messages||[]).length},undefined,controller.signal);if(!controller.signal.aborted)setDetail(current=>({...next,messages:[...current.messages,...next.messages],offset:0}))}catch(failure){if(!controller.signal.aborted)setError(String(failure.message))}finally{if(!controller.signal.aborted)setDetailLoading(false)}}},t('memoryLoadMore')):null)) : null,
             kind === 'memory' ? h(React.Fragment,null,h('p',{className:'pac-memory-detail-content'},object.content),h('details', { className: 'pac-memory-edit' },h('summary',null,h(Glyph,{name:'chevron'}),t('memoryManagement')),
               h('label', { className: 'pac-memory-field' }, t('memoryContent'), h('textarea', { className: 'pac-memory-edit-textarea', disabled: busy, value: content, onChange: event => setContent(event.currentTarget.value) })),
@@ -2312,7 +2521,8 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
             kind === 'memory' || kind === 'entity' || kind === 'experience' || kind === 'relation' && !object.derived || kind === 'task' || kind === 'session-task' ? h('div', { className: 'pac-memory-actions' },
               kind === 'memory' && object.state === 'candidate' ? button('memoryConfirm', () => void mutate({ action: 'confirm', memoryId: object.id })) : null,
               kind === 'entity' && object.state === 'candidate' ? button('memoryConfirm', () => void mutate({ action: 'confirm-entity', entityId: object.id })) : null,
-              kind === 'memory' && !['retracted','superseded'].includes(object.state) ? button('memoryRetract', () => void mutate({ action: 'retract', memoryId: object.id })) : null,
+              kind === 'memory' && object.state === 'retracted' ? button('memoryRestore', () => void mutate({ action: 'restore', memoryId: object.id }), false, t('memoryRestoreHint')) : null,
+              kind === 'memory' && !['retracted','superseded'].includes(object.state) ? button('memoryDisable', () => void mutate({ action: 'retract', memoryId: object.id })) : null,
               button('memoryDelete', remove)) : null))));
     }
 

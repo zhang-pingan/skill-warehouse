@@ -26,6 +26,7 @@ try {
     allowedWorkspaceRoots: [root], codexWorkerEnabled: false, dshWorkerEnabled: true,
     inboxRetryEnabled: false, historySyncEnabled: false, historyStartupSyncEnabled: false, historyPeriodicSyncEnabled: false,
     memoryExtractionEnabled: false, semanticRoutingEnabled: false, cleanupEnabled: false, backupEnabled: false,
+    memorySearchIncludeCandidates: true,
     manageCodexDaemon: false, wechatEnabled: false,
   }, {})
   service = new PersonalAgentService(config)
@@ -122,7 +123,7 @@ try {
       let error = null, observed = null
       try {
         retainedResponse = await service.operate({ action: lane === 'history' ? 'search_history' : 'memory_search',
-          query: query.query, limit: scaleProtocol.limit, includeCandidates: true, asOf: scaleProtocol.asOf })
+          query: query.query, limit: scaleProtocol.limit, asOf: scaleProtocol.asOf })
       } catch (failure) { error = { name: failure.name, message: failure.message, code: failure.code ?? null } }
       const elapsedMs = performance.now() - started
       if (!error) {

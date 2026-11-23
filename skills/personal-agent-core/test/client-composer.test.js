@@ -195,11 +195,13 @@ test('client registers navigation and an assistant-only native header action', (
   assert.match(client, /starmap_bg\.mp4/)
   assert.match(client, /ctx\.layout\?\.openRightbar\?\.\(true, true\)/)
   assert.match(client, /fetch\('\/api\/personal-agent\/settings'/)
-  assert.match(client, /fetch\('\/api\/personal-agent\/settings\/codex'/)
-  assert.match(client, /codexBusy === 'enabling' \? 'codexEnabling' : 'codexDisabling'/)
+  assert.match(client, /\/api\/personal-agent\/settings\/codex-history/)
   assert.match(client, /disabled: busy \|\| saving, label: t\('codexWorkerEnabled'/)
   for (const locale of [zh, en]) {
-    assert.equal(typeof locale.codexGroup, 'string')
+    assert.equal(locale.workerDsh, 'DSH worker')
+    assert.equal(locale.workerCodex, 'Codex worker')
+    assert.equal(typeof locale.settingsLocateInvalid, 'string')
+    assert.equal(typeof locale.settingsClearInvalid, 'string')
     assert.equal(typeof locale.codexEnabling, 'string')
     assert.equal(typeof locale.codexDisabling, 'string')
   }
@@ -211,13 +213,15 @@ const clientSettingUnits = runInNewContext(`${client.slice(settingUnitsStart, se
 
 function settingsDraft() {
   return {
-    codexWorkerEnabled: false, historyStartupSyncEnabled: true, historyPeriodicSyncEnabled: true, importIntervalMs: 900000,
-    historyRetentionDays: 30, historyBatchSize: 32, historyBatchMs: 8, historyReadBytes: 8388608, maxImportFileBytes: 67108864,
+    codexWorkerEnabled: false, codexHistoryEnabled: false, historyStartupSyncEnabled: true, historyPeriodicSyncEnabled: true, importIntervalMs: 900000,
+    historyBatchSize: 32, historyBatchMs: 8, historyReadBytes: 8388608, maxImportFileBytes: 67108864,
     maxHistoryRecordBytes: 67108864, inboxRetryEnabled: true, inboxRetryIntervalMs: 30000, inboxBatchSize: 100, inboxRetryLimit: 5,
-    inboxRetryBudgetMs: 100, backupEnabled: true, backupIntervalMs: 86400000, backupRetention: 14, memoryExtractionEnabled: true,
+    inboxRetryBudgetMs: 100, backupEnabled: true, backupIntervalMs: 86400000, backupRetention: 14, memoryExtractionEnabled: true, memorySearchIncludeCandidates: false,
     memoryExtractionIntervalMs: 300000, memoryExtractionBatchSize: 12, memoryExtractionRetryLimit: 3, memoryExtractionBudgetMs: 600000,
-    cleanupEnabled: true, cleanupIntervalMs: 86400000, semanticRoutingEnabled: true, analysisBudgetMs: 120000, analysisInputChars: 48000,
-    analysisOutputChars: 12000, backgroundModelPolicy: '', dshWorkerEnabled: true, workerHeartbeatEnabled: true, dshWorkerPresets: ['standard'],
+    cleanupEnabled: true, cleanupIntervalMs: 86400000, semanticRoutingEnabled: true, taskAssociationBudgetMs: 120000,
+    taskAssociationInputChars: 48000, taskAssociationOutputChars: 12000, taskAssociationModelPolicy: '',
+    memoryExtractionInputChars: 48000, memoryExtractionOutputChars: 12000, memoryExtractionModelPolicy: '',
+    workerEvidenceInputChars: 48000, workerResultOutputChars: 12000, dshWorkerEnabled: true, workerHeartbeatEnabled: true, dshWorkerPresets: ['standard'],
     defaultWorkerPriority: 'dsh_standard', workerBudgetMs: 1800000, routeResumeThreshold: 0.86, routeAmbiguityGap: 0.08,
     leaseTtlMs: 120000, workerHeartbeatMs: 30000, routeCandidateLimit: 50, workerModelPolicies: {}, workerCapabilities: {dsh_subagent: [],codex: []},
     modelPolicies: [],
@@ -228,6 +232,7 @@ function settingsTestScope(React, overrides = {}) {
   const h = React.createElement
   return {
     React, h, settingUnits: clientSettingUnits, settingsToDraft: value => value, settingsFromDraft: value => value,
+    analysisPolicies: ['memoryExtractionModelPolicy', 'taskAssociationModelPolicy'], codexSettingKeys: ['codexWorkerEnabled', 'codexHistoryEnabled'],
     settingsErrors: () => ({}), SettingsSelect: props => h('button', props),
     SettingsIconAction: ({ label, disabled, onClick }) => h('button', { type: 'button', 'aria-label': label, disabled, onClick }, label),
     MainSessionControls: 'MainSessionControls', WechatControls: 'wechat-controls', Button: 'button', Switch: 'switch', Checkbox: 'checkbox', Menu: 'menu', Tooltip: 'tooltip',
@@ -272,9 +277,19 @@ test('settings section renders native toggles and structured editors without JSO
   assert.ok(nodes.some(node => node.type === 'details'))
   const modules = nodes.filter(node => node.props?.className === 'pac-settings-group')
   assert.equal(modules.length, 9)
+  assert.equal(modules.some(node => node.props.key === 'historySearchGroup'), false)
   assert.ok(modules.every(node => node.type === 'details' && node.props.open === false))
   const worker = modules.find(node => node.props.key === 'workerGroup')
-  assert.match(JSON.stringify(worker), /codexWorkerEnabled/)
+  assert.doesNotMatch(JSON.stringify(worker), /routeResumeThreshold/)
+  const dsh = nodes.find(node => node.type === 'details' && node.children?.[0]?.children?.includes('workerDsh'))
+  const codex = nodes.find(node => node.type === 'details' && node.children?.[0]?.children?.includes('workerCodex'))
+  assert.ok(JSON.stringify(worker).includes(JSON.stringify(dsh)))
+  assert.ok(JSON.stringify(worker).includes(JSON.stringify(codex)))
+  assert.match(JSON.stringify(dsh), /dshWorkerEnabled.*dshWorkerPresets/u)
+  assert.match(JSON.stringify(codex), /codexHistoryEnabled.*inboxRetryIntervalMs.*codexPurge/u)
+  assert.match(JSON.stringify(modules.find(node => node.props.key === 'memoryGroup')), /memoryExtractionModelPolicy/u)
+  assert.match(JSON.stringify(modules.find(node => node.props.key === 'memoryGroup')), /memoryExtractionEnabled.*memorySearchIncludeCandidates/u)
+  assert.match(JSON.stringify(modules.find(node => node.props.key === 'taskAssociationGroup')), /taskAssociationModelPolicy.*routeResumeThreshold/u)
   assert.equal(nodes.some(node => node.type === 'button' && node.children?.includes('settingsSave')), false)
   assert.equal(nodes.filter(node => node.type === 'checkbox').length, 4)
   assert.deepEqual(nodes.filter(node => node.props?.className === 'pac-settings-preset-description').map(node => node.children[0]), ['standard', 'cordis', 'ptc', 'minimal'])
@@ -316,12 +331,13 @@ test('settings draft serializes structured rules and model policies with normali
   const helpers = runInNewContext(`(() => { ${client.slice(start, end)}; return { settingsToDraft, settingsFromDraft } })()`)
   const draft = helpers.settingsToDraft(settingsDraft())
   draft.importIntervalMs = 90
-  draft.backgroundModelPolicy = ' analysis '
+  draft.memoryExtractionModelPolicy = ' analysis '
   draft.modelPolicies = [{ _key: 'policy-0', name: ' analysis ', worker: 'dsh_subagent', provider: ' openai ', model: ' model-x ', effort: 'high' }]
   draft.workerModelPolicies = { dsh_standard: ' analysis ' }
   const normalized = JSON.parse(JSON.stringify(helpers.settingsFromDraft(draft)))
   assert.equal(normalized.importIntervalMs, 5400000)
-  assert.equal(normalized.backgroundModelPolicy, 'analysis')
+  assert.equal(normalized.memoryExtractionModelPolicy, 'analysis')
+  assert.equal(normalized.taskAssociationModelPolicy, null)
   assert.equal(normalized.modelPolicies.analysis.provider, 'openai')
   assert.equal(normalized.modelPolicies.analysis.model, 'model-x')
   assert.equal(normalized.workerModelPolicies.dsh_standard, 'analysis')

@@ -141,7 +141,7 @@ test('operator HTTP route requires an independent bearer token', async () => {
   }
   try {
     apply(ctx, { dataDir: path.join(root, 'data'), codexHome: path.join(root, 'codex'), operatorToken: '0123456789abcdef0123456789abcdef' })
-    assert.deepEqual([...routes.keys()].sort(), ['/api/personal-agent/assets/starmap_bg.mp4', '/api/personal-agent/dashboard', '/api/personal-agent/memory', '/api/personal-agent/memory/extraction', '/api/personal-agent/memory/initialization', '/api/personal-agent/memory/item', '/api/personal-agent/operate', '/api/personal-agent/session', '/api/personal-agent/session/reset', '/api/personal-agent/settings', '/api/personal-agent/settings/codex', '/api/personal-agent/task', '/api/personal-agent/wechat'])
+    assert.deepEqual([...routes.keys()].sort(), ['/api/personal-agent/assets/starmap_bg.mp4', '/api/personal-agent/dashboard', '/api/personal-agent/memory', '/api/personal-agent/memory/extraction', '/api/personal-agent/memory/initialization', '/api/personal-agent/memory/item', '/api/personal-agent/operate', '/api/personal-agent/session', '/api/personal-agent/session/reset', '/api/personal-agent/settings', '/api/personal-agent/settings/codex', '/api/personal-agent/settings/codex-history', '/api/personal-agent/task', '/api/personal-agent/wechat'])
     const denied = await invoke(null)
     assert.equal(denied.statusCode, 403)
     assert.equal(JSON.parse(denied.body).code, 'OPERATOR_AUTH_REQUIRED')
@@ -269,11 +269,16 @@ test('settings updates persist preferences and replace background timers after s
   const routes = new Map()
   const intervals = new Map()
   const importStarted = Promise.withResolvers()
+  const codexImportStarted = Promise.withResolvers()
   let intervalId = 0
   let announceReady
   let cleanup
   let imports = 0
-  t.mock.method(PersonalAgentService.prototype, 'importHistory', async function () {
+  t.mock.method(PersonalAgentService.prototype, 'importHistory', async function ({ codexOnly } = {}) {
+    if (codexOnly) {
+      codexImportStarted.resolve()
+      return { codex: {} }
+    }
     imports += 1
     importStarted.resolve()
     return { imported: true }
@@ -312,7 +317,8 @@ test('settings updates persist preferences and replace background timers after s
     assert.equal(codexEnabled.body.codexChange.enabled, true)
     const codexDisabled = await invoke('POST', { enabled: false }, '/api/personal-agent/settings/codex')
     assert.equal(codexDisabled.body.settings.codexWorkerEnabled, false)
-    assert.equal(codexDisabled.body.codexChange.history.evidence, 0)
+    assert.equal(codexDisabled.body.codexChange.enabled, false)
+    assert.equal(codexDisabled.body.settings.codexHistoryEnabled, false)
     const disabled = {
       ...initial.body.settings,
       historySyncEnabled: false,
@@ -328,6 +334,14 @@ test('settings updates persist preferences and replace background timers after s
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(intervals.size, 1)
     assert.equal(imports, 0)
+
+    const historyRoute = '/api/personal-agent/settings/codex-history'
+    const codexHistoryEnabled = await invoke('POST', { enabled: true }, historyRoute)
+    assert.equal(codexHistoryEnabled.status, 200)
+    assert.equal(codexHistoryEnabled.body.settings.codexHistoryEnabled, true)
+    await Promise.race([codexImportStarted.promise, importStarted.promise])
+    assert.equal(imports, 0)
+    assert.equal((await invoke('POST', { enabled: false }, historyRoute)).status, 200)
 
     const enabled = {
       ...disabled,

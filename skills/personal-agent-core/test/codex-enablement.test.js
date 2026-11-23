@@ -92,18 +92,13 @@ test('disabling Codex without an allowed fallback preserves settings and permiss
   assert.equal(cleanup.mock.callCount(), 0)
 })
 
-test('a failed import or cleanup preserves the previous switch and task permissions', async t => {
+test('a failed connection close preserves the previous worker setting and permissions', async t => {
   const { service } = await fixture(t)
-  const original = service.codexImporter.run
-  service.codexImporter.run = async () => { throw new Error('fixture import failure') }
-  await assert.rejects(service.setCodexEnabled(true), /fixture import failure/)
-  assert.equal(service.config.codexWorkerEnabled, false)
-  for (const key of workerFlags) assert.equal(service.flags.enabled(key), false)
-  service.codexImporter.run = original
   await service.setCodexEnabled(true)
   service.updateRuntimeSettings({ defaultWorkerPriority: 'codex' })
-  t.mock.method(service, 'waitForCodexHistoryScans', async () => { throw new Error('fixture cleanup failure') })
-  await assert.rejects(service.setCodexEnabled(false), /fixture cleanup failure/)
+  const close = t.mock.method(service.adapter, 'close', async () => { throw new Error('fixture close failure') })
+  await assert.rejects(service.setCodexEnabled(false), /fixture close failure/)
+  close.mock.restore()
   assert.equal(service.config.codexWorkerEnabled, true)
   assert.equal(service.config.defaultWorkerPriority, 'codex')
   for (const key of workerFlags) assert.equal(service.flags.enabled(key), true)
@@ -154,10 +149,8 @@ test('turning off during a pending connection drains it without reopening the so
   const connecting = service.connectCodex()
   const outcome = Promise.allSettled([connecting])
   await entered.promise
-  const scans = Promise.withResolvers()
-  t.mock.method(service, 'waitForCodexHistoryScans', async () => { scans.resolve() })
   const disabled = service.setCodexEnabled(false)
-  await scans.promise
+  await Promise.resolve()
   assert.equal(service.config.codexWorkerEnabled, false)
   release.resolve()
   await disabled

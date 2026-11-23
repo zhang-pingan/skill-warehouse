@@ -37,6 +37,7 @@ export async function runScaleProfile({ checkout, source, directory, seedDatabas
         dshWorkerEnabled: true, codexWorkerEnabled: false, manageCodexDaemon: false, wechatEnabled: false,
         historySyncEnabled: false, historyStartupSyncEnabled: false, historyPeriodicSyncEnabled: false,
         memoryExtractionEnabled: false, semanticRoutingEnabled: false, cleanupEnabled: false, backupEnabled: false, inboxRetryEnabled: false,
+        memorySearchIncludeCandidates: true,
       } },
       { id: 'personal-agent-scale-probe', name: new URL('./scale-profile-probe.js', import.meta.url).href },
     ] },

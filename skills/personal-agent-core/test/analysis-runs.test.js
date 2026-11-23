@@ -94,8 +94,11 @@ test('rejected sources mark the run failed and restart marks unfinished work int
   }finally{f.close()}
 })
 
-test('extraction selects the configured background model and shutdown joins its direct run',async()=>{
-  const f=fixture({backgroundModelPolicy:'background',modelPolicies:{background:{worker:'dsh_subagent',provider:'fixture',model:'extraction-model',effort:'off'}}})
+test('extraction selects its model policy and shutdown joins its direct run',async()=>{
+  const f=fixture({memoryExtractionModelPolicy:'extraction',taskAssociationModelPolicy:'association',modelPolicies:{
+    extraction:{worker:'dsh_subagent',provider:'fixture',model:'extraction-model',effort:'off'},
+    association:{worker:'dsh_subagent',provider:'fixture',model:'association-model'},
+  }})
   const deferred=Promise.withResolvers();const disposal=Promise.withResolvers()
   const native=nativeFixture({deferred,disposal})
   const service=new PersonalAgentService(f.config,{context:native.context});await service.initialize()

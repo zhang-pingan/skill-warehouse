@@ -2,10 +2,31 @@
 import { nowIso } from './ids.js'
 import path from 'node:path'
 import { resolveWorkerPolicy } from './worker-policy.js'
-import { discoverExecutionTargets } from './execution-discovery.js'
+import { discoverExecutionTargets, exactContinuationName } from './execution-discovery.js'
 
 const activeStates = ['planned','dispatch_pending','dispatch_unknown','reconciling','running','waiting_approval','waiting_user']
 const blocked = (code, reason, target, extra = {}) => ({ blocked:true, code, reason, target, ...extra })
+
+/** Verify named options before applying confidence thresholds for automatic continuation. */
+function resolveNamedSelection({ namedAlternatives, taskSelection, candidates, coverage }) {
+  const { kind, candidateIds } = taskSelection ?? {}
+  const invalid = () => blocked('EXECUTION_ASSOCIATION_INVALID','无法核实请求中的两个任务，请按项目或原会话补查并指定任务。',null,{coverage})
+  if (!Array.isArray(candidateIds)) return invalid()
+  if (kind === 'use_scoring') return candidateIds.length === 0 ? null : invalid()
+  if (!['needs_clarification', 'multiple_requested'].includes(kind) || candidateIds.length !== 2 || new Set(candidateIds).size !== 2) return invalid()
+
+  const options = namedAlternatives.map(({ name, candidateIds: matchingIds }) => {
+    const matching = candidates.filter(item => item.objectiveCompatible && matchingIds.includes(item.candidateId))
+    if (matching.length !== 1 || !candidateIds.includes(matching[0].candidateId)) return null
+    return { ...matching[0], title: name }
+  })
+  if (options.some(option => !option) || options[0].candidateId === options[1].candidateId) return invalid()
+
+  if (kind === 'multiple_requested') {
+    return blocked('EXECUTION_MULTIPLE_TARGETS','一次执行只接收一个任务。请分别使用这两个任务的 ID 发起执行。',null,{candidates:options,coverage})
+  }
+  return { clarificationRequired:true,code:'EXECUTION_TARGET_AMBIGUOUS',candidates:options,coverage,reason:'请确认要继续哪一项任务。' }
+}
 
 /** Resolve original work before reading the new-worker preference. No task or execution is allocated here. */
 export async function resolveExecutionIntent(service, args, { agent, signal, preview = false } = {}) {
@@ -13,6 +34,10 @@ export async function resolveExecutionIntent(service, args, { agent, signal, pre
   if (args.forceNew) throw Object.assign(new Error('forceNew 已移除，请分别使用 newTask 与 sessionAction 描述新任务和新会话。'), {code:'EXECUTION_INTENT_INVALID'})
   if (args.sessionAction && !['continue','new','fork'].includes(args.sessionAction)) throw new TypeError('Invalid sessionAction')
   const discovery = await service.semanticCandidates({ ...args, signal })
+  if (discovery.namedAlternatives) {
+    const selection = resolveNamedSelection(discovery)
+    if (selection) return selection
+  }
   if (args.sessionId && args.sourceSystem && !args.taskId && !args.sessionTaskId && !args.projectId && !discovery.candidates.length) discovery.candidates.push({
     candidateId:`native:${args.sourceSystem}:${args.sessionId}`,sessionId:args.sessionId,sourceSystem:args.sourceSystem,
     objective:args.objective,state:'open',score:1,objectiveCompatible:true,sourceKind:args.sourceSystem==='codex'?'app_server_thread':null,
@@ -26,7 +51,16 @@ export async function resolveExecutionIntent(service, args, { agent, signal, pre
   if (!target && (explicit || args.intent === 'continue' || args.sessionAction === 'continue')) {
     return blocked('EXECUTION_TARGET_NOT_FOUND','尚未定位到要继续的工作，请按来源会话或原文补查；不会另开 worker。',null,{coverage:discovery.coverage})
   }
-  if (discovery.coverage.truncated && !args.taskId && !args.sessionTaskId && (target || args.intent !== 'new')) return blocked('EXECUTION_DISCOVERY_INCOMPLETE','候选结果尚未查全，请分页补查并指定 taskId 或 sessionTaskId 后执行。',null,{coverage:discovery.coverage})
+  if (discovery.coverage.truncated && !args.taskId && !args.sessionTaskId && (target || args.intent !== 'new')) {
+    const name = qualified.length === 1 && target?.analysisSessionId && target.sessionTaskId && target.sessionId
+      && !discovery.coverage.supplementary.length ? exactContinuationName(args) : null
+    const confirmed = name && await service.readQuery('verify-exact-continuation', {
+      name, projectId:args.projectId, sourceSystem:args.sourceSystem,
+      target:{ taskId:target.taskId, sessionTaskId:target.sessionTaskId, sessionRefId:target.sessionRefId, contextVersion:target.contextVersion },
+    }, { signal })
+    if (!confirmed) return blocked('EXECUTION_DISCOVERY_INCOMPLETE','候选结果尚未查全，请分页补查并指定 taskId 或 sessionTaskId 后执行。',null,{coverage:discovery.coverage})
+    discovery.coverage.exactNameVerified = true
+  }
   if (!target && args.intent !== 'new' && (discovery.coverage.truncated || discovery.coverage.sessionsPending || discovery.coverage.supplementary.length || discovery.coverage.errors.length)) {
     return blocked('EXECUTION_DISCOVERY_INCOMPLETE','历史检索尚未完整，请补查来源，或明确这是新的工作目标。',null,{coverage:discovery.coverage})
   }

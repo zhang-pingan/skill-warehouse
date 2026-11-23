@@ -10,7 +10,7 @@
 
 Codex 通过 Unix domain socket 上的 Codex App Server JSON-RPC 连接。适配器使用方法 allowlist、连接 epoch 和请求关联。收到的事件及待处理 server request 先进入 Inbox；审批响应只能发送到接收原请求的同一 adapter 实例和连接 epoch。入站 RPC 帧先校验 envelope、ID、method、params 和 error 字段；无效帧会被丢弃并记录不含原始帧的诊断，不会进入 Inbox 或事件处理。Inbox 写入失败时不分发事件或审批请求，并记录需要检查存储的错误；受影响的上游请求仍需按现有对账或重试规则处理。
 
-Codex 历史同步与 worker 可用性默认关闭，由设置页同一即时开关控制。该开关同时控制 Codex App Server 连接、新建、续接和按明确请求分叉任务；这些派生 feature flags 不能单独修改。模型不能改变开关，启用也不授予 steer、原生队列操作或审批决定。Codex 写操作还要满足路由授权、符合可选通用白名单的真实工作目录、执行前 baseline 和有效写租约。
+Codex 历史同步和任务派发使用独立开关，默认关闭。任务派发开关统一控制 App Server 连接、新建、续接和按明确请求分叉任务，派生权限随设置一同提交。模型没有修改开关和清理历史副本的权限。Steer、原生队列操作和审批遵循独立授权。Codex 写操作还要满足路由授权、工作目录限制、执行前 baseline 和有效写租约。
 
 Codex 需要用户决定的 server request 会关联当前 Execution 并保存为 Approval。连接断开、变化或重启会使旧连接上的待处理请求失效；插件不在新连接上重用旧请求 ID。
 

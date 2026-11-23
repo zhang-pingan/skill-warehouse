@@ -16,7 +16,14 @@ service.database.clock=()=>Date.parse('2026-11-18T00:00:00.000Z')
 try {
   const init=performance.now(); await service.initialize(); service.ledger.clock=service.database.clock
   emit({event:'ready',initializeMs:performance.now()-init})
-  const args={ action:lane==='history'?'search_history':'memory_search',query,limit:20,includeCandidates:true,asOf:'2026-11-18T00:00:00.000Z' }
+  const args={ action:lane==='history'?'search_history':'memory_search',query,limit:20,asOf:'2026-11-18T00:00:00.000Z' }
+  if (lane === 'memory') {
+    if (Object.hasOwn(service.runtimeSettingsView().settings, 'memorySearchIncludeCandidates')) {
+      service.updateRuntimeSettings({ memorySearchIncludeCandidates: true })
+    } else {
+      args.includeCandidates = true
+    }
+  }
   for(const pass of ['first','repeat']) {
     emit({event:'query-start',pass})
     const {value:response,elapsedMs,heartbeat}=await observeQuery(()=>service.operate(args))

@@ -31,7 +31,7 @@ const metadata = { version: 'b0-task-association-probe-v3', startedAt: new Date(
     .map(file => [file, digest(readFileSync(path.join(import.meta.dirname, file)))])),
   scope: 'Production semanticCandidates and managedAnalysis. Not final route, main conversation, native preflight or worker execution.',
   threshold: fixture.service.config.routeResumeThreshold, ambiguityGap: fixture.service.config.routeAmbiguityGap,
-  budgetMs: fixture.service.config.analysisBudgetMs, maxInputChars: fixture.service.config.analysisInputChars, maxOutputChars: fixture.service.config.analysisOutputChars,
+  budgetMs: fixture.service.config.taskAssociationBudgetMs, maxInputChars: fixture.service.config.taskAssociationInputChars, maxOutputChars: fixture.service.config.taskAssociationOutputChars,
   status: 'frozen-before-execution' }
 mkdirSync(output, { recursive: true })
 writeFileSync(path.join(output, 'model-manifest.json'), JSON.stringify(metadata, null, 2) + '\n', { flag: 'wx' })

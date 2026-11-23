@@ -26,10 +26,10 @@ function fixture(overrides = {}) {
       }
       return response()
     },
-    requestCodexToggle: async enabled => {
+    requestCodexToggle: async (enabled, scope) => {
       codexWrites.push(enabled)
       await overrides.codex?.(enabled)
-      saved = { ...saved, codexWorkerEnabled: enabled }
+      saved = { ...saved, [scope === 'history' ? 'codexHistoryEnabled' : 'codexWorkerEnabled']: enabled }
       return response()
     },
   })
@@ -46,10 +46,10 @@ test('switches apply only their changed field and pending edits survive page sub
   await settle(f.store)
   assert.deepEqual(f.writes, [{ backupEnabled: false }])
   assert.equal(f.store.getSnapshot().saveState, 'saved')
-  f.store.edit({ historyRetentionDays: 45 })
+  f.store.edit({ hotHistoryDays: 45 })
   unsubscribe()
   await f.store.flush()
-  assert.equal(f.saved().historyRetentionDays, 45)
+  assert.equal(f.saved().hotHistoryDays, 45)
   assert.equal(f.timers.size, 0)
   await f.store.dispose()
 })
@@ -60,29 +60,29 @@ test('an in-flight write cannot replace a newer edit and writes remain serial', 
   await f.store.load()
   f.store.edit({ backupEnabled: false }, true)
   await started.promise
-  f.store.edit({ backupEnabled: true, historyRetentionDays: 50 }, true)
+  f.store.edit({ backupEnabled: true, hotHistoryDays: 50 }, true)
   assert.equal(f.writes.length, 1)
   release.resolve()
   await settle(f.store)
-  assert.deepEqual(f.writes, [{ backupEnabled: false }, { backupEnabled: true, historyRetentionDays: 50 }])
-  assert.equal(f.store.getSnapshot().draft.historyRetentionDays, 50)
+  assert.deepEqual(f.writes, [{ backupEnabled: false }, { backupEnabled: true, hotHistoryDays: 50 }])
+  assert.equal(f.store.getSnapshot().draft.hotHistoryDays, 50)
   assert.equal(f.saved().backupEnabled, true)
   await f.store.dispose()
 })
 
 test('unfinished numeric and model policy edits stay visible while unrelated valid changes apply', async () => {
   const f = fixture(); await f.store.load()
-  f.store.edit({ historyRetentionDays: '', modelPolicies: [{ _key: 'new', name: 'analysis', worker: 'dsh_subagent', provider: '', model: '' }] })
+  f.store.edit({ hotHistoryDays: '', modelPolicies: [{ _key: 'new', name: 'analysis', worker: 'dsh_subagent', provider: '', model: '' }] })
   f.store.edit({ backupEnabled: false }, true)
   await settle(f.store)
   assert.deepEqual(f.writes, [{ backupEnabled: false }])
   assert.equal(f.store.getSnapshot().saveState, 'invalid')
-  assert.equal(f.store.getSnapshot().draft.historyRetentionDays, '')
+  assert.equal(f.store.getSnapshot().draft.hotHistoryDays, '')
   assert.ok(f.store.getSnapshot().formErrors['policy-new-provider'])
-  f.store.edit({ historyRetentionDays: 40, modelPolicies: [{ _key: 'new', name: 'analysis', worker: 'dsh_subagent', provider: 'fixture', model: 'model', effort: '' }] })
+  f.store.edit({ hotHistoryDays: 40, modelPolicies: [{ _key: 'new', name: 'analysis', worker: 'dsh_subagent', provider: 'fixture', model: 'model', effort: '' }] })
   await settle(f.store)
   assert.equal(f.saved().modelPolicies.analysis.model, 'model')
-  assert.equal(f.saved().historyRetentionDays, 40)
+  assert.equal(f.saved().hotHistoryDays, 40)
   await f.store.dispose()
 })
 
@@ -95,6 +95,27 @@ test('coupled heartbeat settings apply atomically after the pair becomes valid',
   f.store.edit({ leaseTtlMs: 400 })
   await settle(f.store)
   assert.deepEqual(f.writes, [{ leaseTtlMs: 400000, workerHeartbeatMs: 150000 }])
+  await f.store.dispose()
+})
+
+test('locating prioritizes the latest invalid edit, and clearing restores only blocked settings', async () => {
+  const f = fixture(); await f.store.load()
+  f.store.edit({ hotHistoryDays: '' })
+  f.store.edit({ modelPolicies: [{ _key: 'blank', name: '', worker: 'dsh_subagent', provider: '', model: '' }] }, false, 'policy-blank-model')
+  f.store.edit({ backupEnabled: false }, true)
+  await settle(f.store)
+  assert.equal(f.store.getSnapshot().saveState, 'invalid')
+  assert.deepEqual(plain(f.store.invalidFields()), ['policy-blank-model', 'policy-blank-name', 'policy-blank-provider', 'hotHistoryDays'])
+
+  f.store.edit({ workerHeartbeatMs: 150 })
+  f.store.clearInvalid()
+  await settle(f.store)
+  assert.equal(f.store.getSnapshot().saveState, 'saved')
+  assert.deepEqual(plain(f.store.invalidFields()), [])
+  assert.equal(f.store.getSnapshot().draft.workerHeartbeatMs, 30)
+  assert.equal(f.store.getSnapshot().draft.hotHistoryDays, 90)
+  assert.deepEqual(plain(f.store.getSnapshot().draft.modelPolicies), [])
+  assert.deepEqual(f.writes, [{ backupEnabled: false }])
   await f.store.dispose()
 })
 
@@ -130,7 +151,7 @@ test('Codex uses its dedicated endpoint and teardown waits for the accepted oper
   await f.store.load()
   const operation = f.store.toggleCodex(true)
   await started.promise
-  assert.equal(f.store.getSnapshot().codexBusy, 'enabling')
+  assert.equal(f.store.getSnapshot().codexBusy, 'codexEnabling')
   assert.equal(f.store.getSnapshot().draft.codexWorkerEnabled, false)
   await f.store.toggleCodex(true)
   assert.deepEqual(f.codexWrites, [true])
@@ -148,12 +169,12 @@ test('teardown flushes the pending debounce and refuses new edits', async () => 
   const started = barrier(), release = barrier()
   const f = fixture({ put: async () => { started.resolve(); await release.promise } })
   await f.store.load()
-  f.store.edit({ historyRetentionDays: 55 })
+  f.store.edit({ hotHistoryDays: 55 })
   const teardown = f.store.dispose()
   await started.promise
-  f.store.edit({ historyRetentionDays: 60 }, true)
+  f.store.edit({ hotHistoryDays: 60 }, true)
   release.resolve(); await teardown
-  assert.equal(f.saved().historyRetentionDays, 55)
+  assert.equal(f.saved().hotHistoryDays, 55)
   assert.equal(f.timers.size, 0)
 })
 

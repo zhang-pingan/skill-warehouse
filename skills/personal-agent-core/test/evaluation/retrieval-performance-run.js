@@ -53,7 +53,7 @@ try {
    }
    if(hashes.before.length&&hashes.before.some((h,i)=>h!==hashes.after[i]))throw new Error('Response changed')
   }
-  const queries=['search_history','memory_search'].map(action=>({action,query:'scaleitem000000',limit:20,includeCandidates:true,asOf:'2026-11-18T00:00:00.000Z'}))
+  const queries=['search_history','memory_search'].map(action=>({action,query:'scaleitem000000',limit:20,asOf:'2026-11-18T00:00:00.000Z'}))
   await runScaleProfile({checkout,source:after,directory:path.join(root,`profile-${count}`),seedDatabase:path.join(seed,'data/ledger.sqlite'),count,repetition:'candidate',output,queries})
  }
 } finally {rmSync(root,{recursive:true,force:true});writeFileSync(path.join(output,'cleanup.json'),JSON.stringify({removed:true})+'\n')}

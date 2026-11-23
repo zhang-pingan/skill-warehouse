@@ -1,11 +1,82 @@
 /** Bounded, backend-independent discovery of execution tasks and historical conversation work. */
 import { parseJson } from './ids.js'
+import { normalizeTaskLabel } from './fts.js'
 
 const tokens = text => new Set(String(text ?? '').toLocaleLowerCase().match(/[\p{Script=Han}]|[\p{L}\p{N}_]+/gu) ?? [])
 export function objectiveScore(left, right) {
   if (String(left).trim().toLocaleLowerCase() === String(right).trim().toLocaleLowerCase()) return 1
   const a = tokens(left), b = tokens(right)
   return a.size && b.size ? 2 * [...a].filter(item => b.has(item)).length / (a.size + b.size) : 0
+}
+
+/** Use up to two quoted labels for retrieval while retaining the whole execution objective. */
+function quotedTaskNames(objective) {
+  const quotes = String(objective).matchAll(/“([^“”]*)”|「([^「」]*)」|『([^『』]*)』|《([^《》]*)》|"([^"\r\n]*)"/gu)
+  const names = []
+  for (const quote of quotes) {
+    if (names.length === 2) return undefined
+    const name = quote.slice(1).find(value => value !== undefined).trim()
+    if (name.length < 2 || name.length > 120 || /[“”「」『』《》"]/u.test(name) || !/[\p{L}\p{N}]/u.test(name)) return undefined
+    names.push(name)
+  }
+  return names.length ? names : undefined
+}
+
+const taskExecutors = `WITH targets AS (
+  SELECT t.*,COALESCE(
+    (SELECT x.session_ref_id FROM executions e JOIN execution_sessions x USING(execution_id)
+      JOIN session_refs r USING(session_ref_id) WHERE e.task_id=t.task_id AND x.role='executor'
+      AND r.source_kind IS NOT 'app_server_turn' ORDER BY e.attempt_no DESC LIMIT 1),
+    (SELECT session_ref_id FROM task_sessions WHERE task_id=t.task_id AND relation='executor'
+      ORDER BY attached_at DESC,rowid DESC LIMIT 1)) AS executor_ref FROM tasks t)`
+const eligibleLedgerSource = `(t.source_key IS NULL OR (t.source_key NOT LIKE 'dsh:%' AND t.source_key NOT LIKE 'codex-thread:%'))`
+
+/** Identify a request that can use exact-name verification after semantic ranking. */
+export function exactContinuationName(args) {
+  if (args.taskId || args.explicitTaskId || args.sessionTaskId || args.sessionId || args.query != null || args.offset > 0
+    || args.worker === 'internal' || args.intent === 'new' || args.newTask || args.forceFork
+    || args.sessionAction && args.sessionAction !== 'continue'
+    || args.intent !== 'continue' && args.sessionAction !== 'continue') return null
+  const names = quotedTaskNames(args.objective)
+  return names?.length === 1 ? names[0] : null
+}
+
+/** Check the selected historical identity and its competition in one fresh, unpaginated reader snapshot. */
+export function verifyExactContinuation(service, { name, projectId = null, sourceSystem = null, target }) {
+  if (!service.flags.enabled('history.read')) return false
+  const db = service.database.db
+  const label = normalizeTaskLabel(name)
+  const scope = '($source IS NULL OR s.system=$source) AND ($project IS NULL OR p.project_id=$project)'
+  const filters = { $source:sourceSystem, $project:projectId }
+  const incomplete = db.prepare(`SELECT 1 FROM history_sessions h JOIN session_refs s USING(session_ref_id)
+    LEFT JOIN project_locations p ON p.canonical_path=s.cwd WHERE ${scope}
+    AND (h.scan_complete=0 OR h.revision<>h.published_revision OR h.last_error IS NOT NULL
+      OR EXISTS (SELECT 1 FROM history_messages m WHERE m.session_ref_id=h.session_ref_id AND m.ownership IN ('unprocessed','unresolved')))
+    LIMIT 1`).get(filters)
+  if (incomplete) return false
+
+  const historical = db.prepare(`SELECT h.session_task_id,h.session_ref_id,h.title,h.goal,h.state,h.context_version,l.task_id
+    FROM session_tasks h JOIN session_refs s USING(session_ref_id)
+    LEFT JOIN project_locations p ON p.canonical_path=s.cwd
+    LEFT JOIN task_sources l ON l.source_key='history:'||h.session_task_id WHERE ${scope}`).iterate(filters)
+  let matched = false
+  for (const row of historical) {
+    if (normalizeTaskLabel(row.title) !== label && normalizeTaskLabel(row.goal) !== label) continue
+    if (row.session_task_id !== target.sessionTaskId || row.session_ref_id !== target.sessionRefId
+      || row.context_version !== target.contextVersion || row.task_id !== target.taskId
+      || row.state === 'cancelled') return false
+    matched = true
+  }
+  if (!matched) return false
+
+  const ledger = db.prepare(`${taskExecutors} SELECT t.task_id,t.objective FROM targets t
+    LEFT JOIN session_refs s ON s.session_ref_id=t.executor_ref
+    LEFT JOIN projects p ON p.project_id=t.project_id
+    WHERE ${scope} AND t.task_state NOT IN ('cancelled','merged') AND ${eligibleLedgerSource}`).iterate(filters)
+  for (const task of ledger) {
+    if (task.task_id !== target.taskId && normalizeTaskLabel(task.objective) === label) return false
+  }
+  return true
 }
 
 /** Return source identities, relevant messages and coverage without acquiring any native session. */
@@ -18,16 +89,15 @@ export function discoverExecutionTargets(service, args = {}) {
   const historyId = args.sessionTaskId ?? null
   const sessionId = args.sessionId ?? null
   const system = args.sourceSystem ?? null
-  const rows = db.prepare(`WITH targets AS (
-    SELECT t.*,COALESCE(
-      (SELECT x.session_ref_id FROM executions e JOIN execution_sessions x USING(execution_id)
-        JOIN session_refs r USING(session_ref_id) WHERE e.task_id=t.task_id AND x.role='executor'
-        AND r.source_kind IS NOT 'app_server_turn' ORDER BY e.attempt_no DESC LIMIT 1),
-      (SELECT session_ref_id FROM task_sessions WHERE task_id=t.task_id AND relation='executor'
-        ORDER BY attached_at DESC,rowid DESC LIMIT 1)) AS executor_ref FROM tasks t)
+  const automatic = !taskId && !historyId && !sessionId && args.intent !== 'new' && args.sessionAction !== 'new'
+  const quotedNames = automatic && args.objective ? quotedTaskNames(args.objective) : undefined
+  const namedAlternatives = args.includeNamedAlternatives && quotedNames?.length === 2
+    && normalizeTaskLabel(quotedNames[0]) !== normalizeTaskLabel(quotedNames[1]) ? quotedNames : null
+  const historicalLabels = namedAlternatives ? new Map() : null
+  const rows = db.prepare(`${taskExecutors}
     SELECT t.* FROM targets t LEFT JOIN session_refs s ON s.session_ref_id=t.executor_ref
     WHERE (t.task_state NOT IN ('cancelled','merged') OR t.task_id=?)
-    AND (t.source_key IS NULL OR (t.source_key NOT LIKE 'dsh:%' AND t.source_key NOT LIKE 'codex-thread:%'))
+    AND ${eligibleLedgerSource}
     AND (? IS NULL) AND (? IS NULL OR t.task_id=?) AND (? IS NULL OR t.project_id=?)
     AND (? IS NULL OR s.external_id=?) AND (? IS NULL OR s.system=?)
     ORDER BY CASE WHEN t.objective=? THEN 0 ELSE 1 END,t.updated_at DESC,t.task_id LIMIT ? OFFSET ?`)
@@ -56,14 +126,29 @@ export function discoverExecutionTargets(service, args = {}) {
       state: row.task_state, score, objectiveCompatible: !!taskId || score >= service.config.routeResumeThreshold }, sourceFor(row.task_id))
     candidates.set(candidate.candidateId,candidate)
   }
+  const history = !taskId && !historyId && args.objective && service.flags.enabled('history.read')
+    ? service.ledger.history.list({
+        query: args.query ?? args.objective, rawSearch: true, limit, offset, sessionId, sourceSystem: system, projectId: project,
+        // Candidate priority must stay stable across offsets and requested page sizes.
+        _rankedTaskLimit: sessionId ? 0 : service.config.routeCandidateLimit,
+        _rankedTaskQueries: args.query == null ? quotedNames : undefined,
+        _exactTaskName: args.query == null && quotedNames?.length === 1 ? quotedNames[0] : undefined,
+      })
+    : null
   const historical = db.prepare(`SELECT h.*,s.system,s.external_id,s.cwd,s.source_kind,s.native_status,l.task_id,p.project_id
     FROM session_tasks h JOIN session_refs s USING(session_ref_id)
     LEFT JOIN task_sources l ON l.source_key='history:'||h.session_task_id
     LEFT JOIN project_locations p ON p.canonical_path=s.cwd
     WHERE (? IS NULL OR h.session_task_id=?) AND (? IS NULL OR s.external_id=?) AND (? IS NULL OR s.system=?)
       AND (? IS NULL OR p.project_id=?) AND (? IS NULL OR l.task_id=?)
-    ORDER BY CASE WHEN h.goal=? OR h.title=? THEN 0 ELSE 1 END,h.last_activity_at DESC,h.session_task_id LIMIT ? OFFSET ?`)
-    .all(historyId,historyId,sessionId,sessionId,system,system,project,project,taskId,taskId,args.objective ?? '',args.objective ?? '',limit+1,offset)
+    ORDER BY CASE
+      WHEN h.goal=? OR h.title=? THEN 0
+      WHEN h.session_task_id IN (SELECT value FROM json_each(?)) THEN 1
+      WHEN h.session_task_id IN (SELECT value FROM json_each(?)) THEN 2
+      ELSE 3
+    END,h.last_activity_at DESC,h.session_task_id LIMIT ? OFFSET ?`)
+    .all(historyId,historyId,sessionId,sessionId,system,system,project,project,taskId,taskId,args.objective ?? '',args.objective ?? '',
+      JSON.stringify(history?.exactRankedTaskIds ?? []),JSON.stringify(history?.rankedTaskIds ?? []),limit+1,offset)
   for (const row of historical.slice(0,limit)) {
     const linked = row.task_id ? service.ledger.getTask(row.task_id) : null
     const key = linked?.taskId ?? row.session_task_id
@@ -73,10 +158,11 @@ export function discoverExecutionTargets(service, args = {}) {
     const existing = candidates.get(key)
     const candidate = attach({ ...existing, candidateId:key, taskId:linked?.taskId ?? null, sessionTaskId:row.session_task_id,
       sourceKey:`history:${row.session_task_id}`, projectId:linked?.projectId ?? row.project_id ?? null,
-      objective:linked?.objective ?? row.goal, summary:row.summary, state:linked?.state ?? 'open', historicalState:row.state,
+      title:row.title, objective:linked?.objective ?? row.goal, summary:row.summary, state:linked?.state ?? 'open', historicalState:row.state,
       contextVersion:row.context_version, messages, score:Math.max(existing?.score ?? 0,score),
       objectiveCompatible:!!historyId || !!sessionId || score>=service.config.routeResumeThreshold }, linked && !historyId && !sessionId && !system ? sourceFor(linked.taskId) ?? row : row)
     candidates.set(key,candidate)
+    historicalLabels?.set(key, [row.title, row.goal])
   }
   if (sessionId && !taskId && !historyId && !candidates.size) {
     const sources = db.prepare('SELECT * FROM session_refs WHERE external_id=? AND (? IS NULL OR system=?)').all(sessionId,system,system)
@@ -89,13 +175,16 @@ export function discoverExecutionTargets(service, args = {}) {
         sourceKey:`session:${source.session_ref_id}`,objective:task?.objective ?? args.objective,state:task?.state ?? 'open',score:1,objectiveCompatible:true},source))
     }
   }
-  let supplementary = []
-  if (!taskId && !historyId && args.objective && service.flags.enabled('history.read')) {
-    const found = service.ledger.history.list({ query: args.query ?? args.objective, rawSearch:true, limit, offset,
-      sessionId,sourceSystem:system,projectId:project })
-    supplementary = found.supplementary ?? []
-  }
   const coverage = { ...service.ledger.history.coverage(), candidateLimit:limit,offset,
-    truncated:rows.length>limit || historical.length>limit, supplementary, nextOffset:rows.length>limit || historical.length>limit ? offset+limit : null }
-  return { candidates:[...candidates.values()].sort((a,b)=>b.score-a.score || a.candidateId.localeCompare(b.candidateId)),coverage }
+    truncated:rows.length>limit || historical.length>limit, supplementary:history?.supplementary ?? [], nextOffset:rows.length>limit || historical.length>limit ? offset+limit : null }
+  const result = { candidates:[...candidates.values()].sort((a,b)=>b.score-a.score || a.candidateId.localeCompare(b.candidateId)),coverage }
+  if (namedAlternatives) {
+    result.namedAlternatives = namedAlternatives.map(name => {
+      const label = normalizeTaskLabel(name)
+      const matching = result.candidates.filter(candidate =>
+        [candidate.objective, ...(historicalLabels.get(candidate.candidateId) ?? [])].some(value => normalizeTaskLabel(value) === label))
+      return { name, candidateIds: matching.map(candidate => candidate.candidateId) }
+    })
+  }
+  return result
 }

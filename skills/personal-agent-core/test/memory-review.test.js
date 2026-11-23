@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MemorySystem } from '../lib/memory-system.js'
+import { MemoryProjectScope } from '../lib/memory-project-scope.js'
 import { PersonalAgentService } from '../lib/service.js'
 import { fixture } from './helpers.js'
 
@@ -81,6 +82,25 @@ test('corrections keep prior evidence on the superseded record and never create 
   } finally { f.close() }
 })
 
+test('explicit historical recall returns a superseded user statement only when the statement applied', () => {
+  const f = setup()
+  try {
+    const statedAt = '2026-11-13T12:00:00.000Z'
+    const correctedAt = '2026-11-14T12:00:00.000Z'
+    const originalExpiry = '2026-11-20T12:00:00.000Z'
+    const prior = f.record('Atlas uses Redis.', { validTo: originalExpiry })
+    f.ledger.clock = () => Date.parse(correctedAt)
+    const correction = f.record('Atlas uses SQLite.', { supersedesId: prior.id })
+    const historical = f.memory.search('Atlas', { asOf: statedAt }).memories
+    assert.deepEqual(historical.map(row => row.id), [prior.id])
+    assert.equal(historical[0].state, 'superseded')
+    assert.deepEqual(historical[0].sources, prior.sources)
+    assert.deepEqual(f.memory.search('Atlas', { asOf: '2026-11-13T11:59:59.999Z' }).memories, [])
+    assert.deepEqual(f.memory.search('Atlas', { asOf: correctedAt }).memories.map(row => row.id), [correction.id])
+    assert.deepEqual(f.memory.search('Atlas').memories.map(row => row.id), [correction.id])
+  } finally { f.close() }
+})
+
 test('validity is normalized and checked, and relationship recall uses an eligible assertion at the requested time', () => {
   const f = setup()
   try {
@@ -106,6 +126,93 @@ test('validity is normalized and checked, and relationship recall uses an eligib
     f.memory.createRecord({ ...spec, state: 'candidate', createdBy: 'model', content: 'Atlas possibly uses SQLite.' })
     f.memory.retract(current.id)
     assert.equal(f.memory.search('Atlas').relations.some(row => row.relation === 'uses'), false)
+  } finally { f.close() }
+})
+
+test('a restored relationship is a candidate and shared relationships keep eligible support', () => {
+  const f = setup()
+  try {
+    const { memory, ledger } = f
+    const original = f.source('Atlas uses SQLite.')
+    const from = memory.ensureEntity({ name: 'Atlas', type: 'project', state: 'user-stated', evidenceId: original.evidenceId, quote: 'Atlas' })
+    const to = memory.ensureEntity({ name: 'SQLite', type: 'tool', state: 'user-stated', evidenceId: original.evidenceId, quote: 'SQLite' })
+    const confirmed = f.record('Atlas uses SQLite.', { entityId: from.id, predicate: 'uses', object: { entityId: to.id } })
+    memory.confirm(confirmed.id, original.evidenceId)
+    const relation = (includeCandidates = true) => memory.search('Atlas', { includeCandidates }).relations.find(row => row.relation === 'uses')
+    const managed = () => memory.list({ type: 'relation' }).records.find(row => row.relation === 'uses')
+    const inactive = memory.retract(confirmed.id)
+    assert.equal(relation(), undefined)
+    assert.equal(managed(), undefined)
+    const restored = memory.restoreCandidate(confirmed.id)
+    assert.equal(restored.state, 'candidate')
+    assert.equal(restored.validFrom, inactive.validFrom)
+    assert.equal(restored.validTo, inactive.validTo)
+    assert.deepEqual(restored.sources, inactive.sources)
+    assert.equal(managed().id, relation().id)
+    assert.equal(relation().memoryId, confirmed.id)
+    assert.equal(relation().state, 'candidate')
+    assert.equal(relation(false), undefined)
+
+    memory.confirm(confirmed.id, original.evidenceId)
+    ledger.clock = () => Date.parse('2026-11-14T12:00:00Z')
+    const newer = f.record('Atlas uses SQLite for reports.', { entityId: from.id, predicate: 'uses', object: { entityId: to.id }, state: 'candidate', createdBy: 'model' })
+    assert.deepEqual(memory.search('Atlas', { includeCandidates: true }).memories.map(row => row.id), [confirmed.id, newer.id])
+    assert.equal(relation().memoryId, confirmed.id)
+    assert.equal(relation().state, 'confirmed')
+    assert.equal(relation().source.evidenceId, relation().evidenceId)
+    assert.ok(relation().sources.every(source => source.evidenceId !== newer.sources[0].evidenceId))
+    memory.retract(confirmed.id)
+    assert.equal(relation(false), undefined)
+    assert.equal(relation().memoryId, newer.id)
+    assert.equal(relation().source.evidenceId, newer.sources[0].evidenceId)
+    assert.equal(managed().id, relation().id)
+  } finally { f.close() }
+})
+
+test('relationship recall chooses supporting evidence within the requested source system and project', () => {
+  const f = setup()
+  try {
+    const { memory, ledger } = f
+    f.service.dashboardTaskDetail = id => ({ id })
+    const source = (sourceSystem, content) => {
+      const { projectId } = ledger.upsertProject({ name: sourceSystem, canonicalPath: f.root + '/' + sourceSystem })
+      const { taskId } = ledger.createTask({ objective: sourceSystem, projectId, sourceKey: sourceSystem })
+      const { evidenceId } = ledger.ingestSource({ sourceSystem, taskId, sourceKind: 'message',
+        sourceUri: sourceSystem + '://review', sourceLocator: '1', sourceIdentity: '1', authorRole: 'user', text: content })
+      const entity = (name, type) => memory.ensureEntity({ name, type, state: 'user-stated', evidenceId, quote: name })
+      return { projectId, evidenceId, content, from: entity('Atlas', 'project').id, to: entity('SQLite', 'tool').id }
+    }
+    const dsh = source('dsh', 'Atlas uses SQLite.')
+    const codex = source('codex', 'Atlas uses SQLite for reports.')
+    const record = ({ content, from, to, evidenceId }, state, createdBy) => memory.createRecord({
+      kind: 'fact', content, entityId: from, predicate: 'uses', object: { entityId: to }, state, createdBy,
+      evidence: [{ id: evidenceId, quote: content }],
+    })
+    const candidate = record(dsh, 'candidate', 'model')
+    const edgeId = memory.addEdge({ fromKind: 'entity', fromId: dsh.from, relation: 'uses', toKind: 'entity', toId: dsh.to, evidenceId: dsh.evidenceId })
+    const stated = record(codex, 'user-stated', 'user')
+    const recall = filters => memory.search('Atlas', { includeHistory: false, includeCandidates: true, ...filters }).relations.find(row => row.id === edgeId)
+    const verify = (result, assertion, evidence) => {
+      assert.equal(result.memoryId, assertion.id)
+      assert.equal(result.state, assertion.state)
+      assert.equal(result.evidenceId, evidence.evidenceId)
+      assert.equal(result.source.evidenceId, evidence.evidenceId)
+      assert.deepEqual(result.sources.map(item => item.evidenceId), [evidence.evidenceId])
+    }
+    verify(recall(), stated, codex)
+    verify(recall({ sourceSystem: 'dsh' }), candidate, dsh)
+    verify(recall({ sourceSystem: 'codex' }), stated, codex)
+    verify(recall({ projectId: codex.projectId }), stated, codex)
+    assert.equal(recall({ projectId: codex.projectId, sourceSystem: 'dsh' }), undefined)
+    assert.equal(recall({ sourceSystem: 'dsh', includeCandidates: false }), undefined)
+    const project = new MemoryProjectScope(f.database.db, codex.projectId)
+    assert.equal(memory.getProjectRelation(edgeId, project).source.evidenceId, codex.evidenceId)
+
+    memory.removeExperience(dsh.evidenceId)
+    verify(recall({ sourceSystem: 'codex' }), stated, codex)
+    assert.equal(recall({ sourceSystem: 'dsh' }), undefined)
+    assert.equal(memory.get(candidate.id), null)
+    assert.deepEqual(f.database.db.prepare('PRAGMA foreign_key_check').all(), [])
   } finally { f.close() }
 })
 
@@ -361,5 +468,35 @@ test('deleting one supporting experience keeps a relationship backed by its rema
     assert.ok(relation)
     assert.equal(relation.evidenceId, b.evidenceId)
     assert.equal(f.database.db.prepare('PRAGMA foreign_key_check').all().length, 0)
+  } finally { f.close() }
+})
+
+test('deleting the cited source of a restored candidate keeps the relationship ID and remaining support', () => {
+  const f = setup()
+  try {
+    const { memory } = f
+    const text = 'Atlas uses SQLite.'
+    const a = f.source(text), b = f.source(text), names = f.source(text)
+    const from = memory.ensureEntity({ name: 'Atlas', type: 'project', state: 'user-stated', evidenceId: names.evidenceId, quote: 'Atlas' })
+    const to = memory.ensureEntity({ name: 'SQLite', type: 'tool', state: 'user-stated', evidenceId: names.evidenceId, quote: 'SQLite' })
+    const record = f.record(text, { entityId: from.id, predicate: 'uses', object: { entityId: to.id },
+      evidence: [a, b].map(source => ({ id: source.evidenceId, quote: text })) })
+    memory.retract(record.id)
+    memory.restoreCandidate(record.id)
+    const recall = includeCandidates => memory.search('Atlas', { includeCandidates }).relations.find(row => row.relation === 'uses')
+    const before = recall(true)
+    const remaining = [a, b].find(source => source.evidenceId !== before.evidenceId).evidenceId
+    memory.removeExperience(before.evidenceId)
+    const after = recall(true)
+    assert.equal(after.id, before.id)
+    assert.equal(after.memoryId, record.id)
+    assert.equal(after.state, 'candidate')
+    assert.equal(after.source.evidenceId, remaining)
+    assert.equal(memory.getRelation(after.id).source.evidenceId, remaining)
+    assert.equal(recall(false), undefined)
+    memory.removeExperience(remaining)
+    assert.equal(recall(true), undefined)
+    assert.equal(memory.getRelation(after.id), null)
+    assert.deepEqual(f.database.db.prepare('PRAGMA foreign_key_check').all(), [])
   } finally { f.close() }
 })

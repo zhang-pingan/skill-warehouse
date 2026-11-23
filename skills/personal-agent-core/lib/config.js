@@ -1,6 +1,6 @@
 import { normalizeWorkspaceRoots } from './worker-workspace.js'
 import { WECHAT_DEFAULTS } from './wechat-config.js'
-import { defaultRuntimeSettings, resolveRuntimeSettings } from './runtime-settings.js'
+import { defaultRuntimeSettings, migrateSharedAnalysisSettings, resolveRuntimeSettings } from './runtime-settings.js'
 import { migrateWorkerSettings } from './worker-policy.js'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,7 +26,7 @@ const workerPresets = input => {
 
 export function resolveConfig(input = {}, env = process.env) {
   const migrated = migrateWorkerSettings(input)
-  input = migrated.settings
+  input = migrateSharedAnalysisSettings(migrated.settings)
   const dataDir = path.resolve(input.dataDir ?? env.DSH_PERSONAL_AGENT_DATA_DIR
     ?? path.join(os.homedir(), '.dsh', 'personal-agent-core'))
   const codexHome = path.resolve(input.codexHome ?? env.CODEX_HOME ?? path.join(os.homedir(), '.codex'))
@@ -36,6 +36,7 @@ export function resolveConfig(input = {}, env = process.env) {
   const allowedWorkspaceRoots = normalizeWorkspaceRoots(configuredRoots)
   const dshWorkerPresets = workerPresets(input.dshWorkerPresets)
   const routeResumeThreshold = input.routeResumeThreshold ?? 0.86
+  const codexWorkerEnabled = bool(input.codexWorkerEnabled ?? env.DSH_PERSONAL_AGENT_CODEX_WORKER, false)
   if (!Number.isFinite(routeResumeThreshold) || routeResumeThreshold < 0 || routeResumeThreshold > 1) throw new TypeError('routeResumeThreshold must be from 0 to 1')
   const resolved = {
     ...WECHAT_DEFAULTS,
@@ -43,7 +44,6 @@ export function resolveConfig(input = {}, env = process.env) {
     mainSessionTitle: input.mainSessionTitle ?? '鲸鱼娘',
     defaultLanguage: input.defaultLanguage ?? 'zh-CN',
     hotHistoryDays: positiveInteger(input, 'hotHistoryDays', 90),
-    candidateReviewDays: positiveInteger(input, 'candidateReviewDays', 90),
     archiveCapacityBytes: positiveInteger(input, 'archiveCapacityBytes', 10737418240),
     defaultWorkerPriority: input.defaultWorkerPriority ?? 'dsh_standard',
     workerModelPolicies: input.workerModelPolicies ?? {},
@@ -58,17 +58,23 @@ export function resolveConfig(input = {}, env = process.env) {
     leaseTtlMs: positiveInteger(input, 'leaseTtlMs', 120000),
     workerHeartbeatMs: positiveInteger(input, 'workerHeartbeatMs', 30000),
     workerHeartbeatEnabled: bool(input.workerHeartbeatEnabled, true),
-    backgroundModelPolicy: input.backgroundModelPolicy ?? null,
+    memoryExtractionModelPolicy: input.memoryExtractionModelPolicy ?? null,
+    taskAssociationModelPolicy: input.taskAssociationModelPolicy ?? null,
     memoryExtractionEnabled: bool(input.memoryExtractionEnabled, true),
+    memorySearchIncludeCandidates: bool(input.memorySearchIncludeCandidates, false),
     memoryExtractionIntervalMs: positiveInteger(input, 'memoryExtractionIntervalMs', 300_000),
     memoryExtractionBatchSize: positiveInteger(input, 'memoryExtractionBatchSize', 12),
     memoryExtractionBudgetMs: positiveInteger(input, 'memoryExtractionBudgetMs', 600_000),
     memoryExtractionRetryLimit: positiveInteger(input, 'memoryExtractionRetryLimit', 3),
     cleanupEnabled: bool(input.cleanupEnabled, true),
     cleanupIntervalMs: positiveInteger(input, 'cleanupIntervalMs', 86400_000),
-    analysisBudgetMs: positiveInteger(input, 'analysisBudgetMs', 120_000),
-    analysisInputChars: positiveInteger(input, 'analysisInputChars', 48_000),
-    analysisOutputChars: positiveInteger(input, 'analysisOutputChars', 12_000),
+    taskAssociationBudgetMs: positiveInteger(input, 'taskAssociationBudgetMs', 120_000),
+    taskAssociationInputChars: positiveInteger(input, 'taskAssociationInputChars', 48_000),
+    taskAssociationOutputChars: positiveInteger(input, 'taskAssociationOutputChars', 12_000),
+    memoryExtractionInputChars: positiveInteger(input, 'memoryExtractionInputChars', 48_000),
+    memoryExtractionOutputChars: positiveInteger(input, 'memoryExtractionOutputChars', 12_000),
+    workerEvidenceInputChars: positiveInteger(input, 'workerEvidenceInputChars', 48_000),
+    workerResultOutputChars: positiveInteger(input, 'workerResultOutputChars', 12_000),
     dataDir,
     databasePath: path.resolve(input.databasePath ?? path.join(dataDir, 'ledger.sqlite')),
     backupDir: path.resolve(input.backupDir ?? path.join(dataDir, 'backups')),
@@ -90,7 +96,8 @@ export function resolveConfig(input = {}, env = process.env) {
     maxImportFileBytes: Number.isFinite(input.maxImportFileBytes) ? Math.max(1_048_576, input.maxImportFileBytes) : 64 * 1024 * 1024,
     maxHistoryRecordBytes: Number.isFinite(input.maxHistoryRecordBytes) ? Math.max(1_048_576, input.maxHistoryRecordBytes) : 64 * 1024 * 1024,
     dshWorkerEnabled: bool(input.dshWorkerEnabled ?? env.DSH_PERSONAL_AGENT_DSH_WORKER, true),
-    codexWorkerEnabled: bool(input.codexWorkerEnabled ?? env.DSH_PERSONAL_AGENT_CODEX_WORKER, false),
+    codexWorkerEnabled,
+    codexHistoryEnabled: bool(input.codexHistoryEnabled, codexWorkerEnabled),
     dshWorkerPresets: Object.freeze(dshWorkerPresets),
     workerBudgetMs: positiveInteger(input, 'workerBudgetMs', 30 * 60_000),
     routeResumeThreshold,

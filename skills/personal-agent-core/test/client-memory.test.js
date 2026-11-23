@@ -4,9 +4,9 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 const client=readFileSync(new URL('../client.js',import.meta.url),'utf8')
 const source=client.slice(client.indexOf('function createStarMapRenderer('),client.indexOf("    const React = require('react');"))
-function fixture({failBounds=false,reducedMotion=true,empty=false}={}) {
-  const frames=new Map(),listeners=new Map(),documentListeners=new Map(),captures=new Set(),arcs=[],rings=[],strokes=[],lines=[],curves=[],clicks=[],backdropImages=[],composites=[];let serial=0,observer
-  const ctx=new Proxy({createRadialGradient:()=>({addColorStop(){}}),measureText:text=>({width:text.length*7}),arc:(...args)=>{arcs.push(args);if(args[2]>20)rings.push(ctx.globalAlpha)},stroke:()=>strokes.push({width:ctx.lineWidth,color:ctx.strokeStyle}),lineTo:(...args)=>lines.push(args),quadraticCurveTo:(...args)=>curves.push(args)},{get:(target,key)=>target[key]??(()=>{})})
+function fixture({failBounds=false,reducedMotion=true,empty=false,graph:customGraph}={}) {
+  const frames=new Map(),listeners=new Map(),documentListeners=new Map(),captures=new Set(),arcs=[],rings=[],strokes=[],lines=[],curves=[],labels=[],clicks=[],backdropImages=[],composites=[];let serial=0,observer
+  const ctx=new Proxy({createRadialGradient:()=>({addColorStop(){}}),measureText:text=>({width:text.length*7}),arc:(...args)=>{arcs.push(args);if(args[2]>20)rings.push(ctx.globalAlpha)},stroke:()=>strokes.push({width:ctx.lineWidth,color:ctx.strokeStyle}),lineTo:(...args)=>lines.push(args),quadraticCurveTo:(...args)=>curves.push(args),fillText:label=>labels.push(label)},{get:(target,key)=>target[key]??(()=>{})})
   ctx.drawImage=(...args)=>composites.push(args)
   const decorationContext=new Proxy({createRadialGradient:()=>({addColorStop(){}}),createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),drawImage:(...args)=>backdropImages.push(args)},{get:(target,key)=>target[key]??(()=>{})})
   const document={hidden:false,createElement:()=>({width:0,height:0,getContext:()=>decorationContext}),addEventListener:(name,fn)=>documentListeners.set(name,fn),removeEventListener:name=>documentListeners.delete(name)}
@@ -14,8 +14,43 @@ function fixture({failBounds=false,reducedMotion=true,empty=false}={}) {
   const window={devicePixelRatio:2,requestAnimationFrame:fn=>{frames.set(++serial,fn);return serial},cancelAnimationFrame:id=>frames.delete(id)}
   const create=runInNewContext(source+';createStarMapRenderer',{window,ResizeObserver:class{constructor(){observer=this}observe(){}disconnect(){this.disconnected=true}}})
   const graph={nodes:[{key:'memory:a',type:'memory',label:'A',record:{id:'a',type:'memory'}},{key:'entity:b',type:'entity',label:'B',record:{id:'b',type:'entity'}}],edges:[{from:'memory:a',to:'entity:b',label:'about',record:{type:'relation',id:'a-b'}}]}
-  return{frames,listeners,documentListeners,document,captures,arcs,rings,strokes,lines,curves,clicks,backdropImages,composites,get observer(){return observer},start:()=>create(canvas,{graph:empty?{nodes:[],edges:[]}:graph,reducedMotion,onSelect:record=>clicks.push(record)}),draw(now=0){arcs.length=0;rings.length=0;strokes.length=0;lines.length=0;curves.length=0;for(const[id,fn]of [...frames]){frames.delete(id);fn(now)}},event:(x,y,extra={})=>({pointerId:1,button:0,pointerType:'mouse',clientX:x,clientY:y,...extra})}
+  return{frames,listeners,documentListeners,document,captures,arcs,rings,strokes,lines,curves,labels,clicks,backdropImages,composites,get observer(){return observer},start:()=>create(canvas,{graph:empty?{nodes:[],edges:[]}:customGraph??graph,reducedMotion,onSelect:record=>clicks.push(record)}),draw(now=0){arcs.length=0;rings.length=0;strokes.length=0;lines.length=0;curves.length=0;labels.length=0;for(const[id,fn]of [...frames]){frames.delete(id);fn(now)}},event:(x,y,extra={})=>({pointerId:1,button:0,pointerType:'mouse',clientX:x,clientY:y,...extra})}
 }
+
+test('each node type caps drawing at 1000 and overflow nodes still support hover and selection', () => {
+  const nodes = ['memory', 'entity'].flatMap(type => Array.from({ length: 1001 }, (_, i) => {
+    const id = String(i).padStart(4, '0');
+    return { key: type + ':' + id, type, label: type + ' ' + id, record: { type, id } };
+  }));
+  const edges = [
+    { from: 'memory:0000', to: 'entity:0000', label: 'visible', record: { type: 'relation', id: 'visible' } },
+    { from: 'memory:1000', to: 'entity:0000', label: 'hidden', record: { type: 'relation', id: 'hidden' } },
+    { from: 'memory:0000', to: 'entity:1000', label: 'hidden target', record: { type: 'relation', id: 'hidden-target' } },
+  ];
+  const f = fixture({ graph: { nodes, edges } }), renderer = f.start();
+  try {
+    f.draw();
+    assert.equal(f.arcs.length, 2000);
+    assert.equal(f.curves.length, 2);
+    assert.deepEqual(f.labels, []);
+
+    const hidden = nodes[1000];
+    renderer.select(hidden.record);
+    f.draw();
+    const [x, y] = f.arcs.find(arc => arc[2] > 20);
+    assert.equal(f.arcs.some(arc => arc[0] === x && arc[1] === y && arc[2] < 20), false);
+    assert.equal(f.curves.length, 2);
+    renderer.select(null);
+    f.draw();
+
+    f.listeners.get('pointermove')(f.event(x, y));
+    f.draw();
+    assert.deepEqual(f.labels, [hidden.label]);
+    f.listeners.get('pointerdown')(f.event(x, y));
+    f.listeners.get('pointerup')(f.event(x, y));
+    assert.deepEqual(f.clicks, [hidden.record]);
+  } finally { renderer.dispose(); }
+});
 test('unselected graph displays all business nodes and relationships; lens shares stable pick coordinates',()=>{
   const f=fixture(),renderer=f.start();try{
     f.draw();const nodes=f.arcs.filter(arc=>arc[2]>1);assert.equal(nodes.length,2);assert.equal(f.curves.length,2);const edgeEnd=f.curves[0]

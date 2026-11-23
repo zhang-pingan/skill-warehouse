@@ -4,24 +4,26 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
-function fixture(t, listResponse = () => ({ records: [{ type: 'entity', id: 'old', name: 'Old entity' }], supplementary: [], nextOffset: 100, index: { entities: 1 } })) {
+function fixture(t, listResponse = () => ({ records: [{ type: 'entity', id: 'old', name: 'Old entity' }], supplementary: [], nextOffset: 100, index: { entities: 1 } }), storage = new Map(), date = Date) {
   const hooks = [], effects = [], cleanups = [], timers = new Map(), listeners = new Map(), requests = []
   let cursor = 0, timerId = 0, confirm = false, tree
   const escapeSelectionRef = { current: null }
   const React = {
     Fragment: 'Fragment',
-    useState(initial) { const key = cursor++; if (!(key in hooks)) hooks[key] = initial; return [hooks[key], value => { hooks[key] = typeof value === 'function' ? value(hooks[key]) : value }] },
+    useState(initial) { const key = cursor++; if (!(key in hooks)) hooks[key] = typeof initial === 'function' ? initial() : initial; return [hooks[key], value => { hooks[key] = typeof value === 'function' ? value(hooks[key]) : value }] },
+    useMemo(compute, deps) { const key = cursor++; if (!hooks[key] || deps.some((value, i) => value !== hooks[key].deps[i])) hooks[key] = { value: compute(), deps }; return hooks[key].value },
     useRef(initial) { const key = cursor++; return hooks[key] ??= { current: initial } },
     useEffect(callback, deps) { const key = cursor++; if (!hooks[key] || deps.some((value, i) => value !== hooks[key][i])) { hooks[key] = deps; effects.push({ key, callback }) } },
   }
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
   const window = { matchMedia: () => ({ matches: false }), confirm: () => confirm, clearTimeout: id => timers.delete(id), setTimeout: callback => { timers.set(++timerId, callback); return timerId } }
+  window.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }
   const document = { hidden: false, addEventListener: (key, value) => listeners.set(key, value), removeEventListener: key => listeners.delete(key) }
   const requestMemoryInitialization = (method, signal) => { const deferred = Promise.withResolvers(); requests.push({ method, signal, ...deferred }); return deferred.promise }
   let listCalls = 0
-  const requestMemory = async (method, params, body, signal) => { listCalls++; return listResponse(params, signal) }
-  const start = client.indexOf('    function MemoryBrowser('), end = client.indexOf('\n    function MemoryOverlay(', start)
-  const MemoryBrowser = runInNewContext(client.slice(client.indexOf('    function memoryGraphData('),client.indexOf('    function MemoryGraph('))+client.slice(start, end) + ';MemoryBrowser', { React, h, Button: 'button', Glyph: 'glyph', window, document, AbortController, requestMemoryInitialization, requestMemory, MemoryGraph: 'MemoryGraph' })
+  const requestMemory = async (method, params, body, signal) => { listCalls++; return listResponse(params, signal, method, body) }
+  const start = client.indexOf('    function localDateTime('), end = client.indexOf('\n    function MemoryOverlay(', start)
+  const MemoryBrowser = runInNewContext(client.slice(client.indexOf('    function memoryGraphData('),client.indexOf('    function MemoryGraph('))+client.slice(start, end) + ';MemoryBrowser', { React, h, Button: 'button', Glyph: 'glyph', window, document, Date: date, AbortController, requestMemoryInitialization, requestMemory, MemoryGraph: 'MemoryGraph' })
   const render = () => { cursor = 0; tree = MemoryBrowser({ t: key => key, escapeSelectionRef }); while (effects.length) { const { key, callback } = effects.shift(); cleanups[key]?.(); cleanups[key] = callback() } return tree }
   const nodes = () => { const values = []; const walk = node => { if (Array.isArray(node)) node.forEach(walk); else if (node && typeof node === 'object') { values.push(node); walk(node.children) } }; walk(tree); return values }
   const button = label => nodes().find(node => node.type === 'button' && node.children.includes(label))
@@ -65,6 +67,95 @@ test('loading more supplementary sources advances the host cursor and retains ea
   assert.ok(f.nodes().some(node=>node.children.includes('First raw source')))
   assert.ok(f.nodes().some(node=>node.children.includes('Second raw source')))
   assert.equal(f.button('memoryLoadMore'), undefined)
+})
+
+test('a stale candidate page can reload from page one without discarding the visible rows', async t => {
+  const queries = []
+  const first = { id: 'first', type: 'entity', name: 'Candidate one' }
+  const f = fixture(t, params => {
+    queries.push(params)
+    if (params.offset) throw new Error('Records changed during paging')
+    return { version: 'page-one', records: params.type === 'candidates' ? [first] : [], supplementary: [], nextOffset: 100, hasMore: true }
+  })
+  await f.settle(); f.render()
+  f.button('memoryCandidates').props.onClick()
+  await f.settle(); f.render()
+  f.button('memoryLoadMore').props.onClick()
+  await f.settle(); f.render()
+  assert.equal(queries.at(-1).version, 'page-one')
+  assert.equal(f.button('memoryLoadMore'), undefined)
+  assert.ok(f.nodes().some(node => node.children.includes('Candidate one')))
+  f.button('memoryRetryList').props.onClick()
+  await f.settle(); f.render()
+  assert.equal(queries.at(-1).type, 'candidates')
+  assert.equal(queries.at(-1).offset, 0)
+  assert.equal(queries.at(-1).version, undefined)
+  assert.equal(f.button('memoryRetryList'), undefined)
+})
+
+test('mutation refreshes the submitted filters without applying draft edits', async t => {
+  const queries = []
+  const f = fixture(t, (params, signal, method) => {
+    if (method === 'GET') queries.push(params)
+    return { records: [], supplementary: [], nextOffset: 100, hasMore: false }
+  })
+  await f.settle(); f.render()
+  const searchField = () => f.nodes().find(node => node.type === 'label' && node.children.includes('memorySearchLabel')).children[1]
+  searchField().props.onChange({ currentTarget: { value: 'unsaved draft' } })
+  f.render()
+  f.button('memoryRebuild').props.onClick()
+  await f.settle(); f.render()
+  assert.equal(queries.length, 2)
+  assert.equal(queries.at(-1).query, '')
+  assert.equal(searchField().props.value, 'unsaved draft')
+})
+
+test('date shortcuts follow the local calendar and reopen with the last shortcut or 30 days after a manual edit', async t => {
+  let today = '2026-11-20T15:30:00';
+  class BrowserDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [today])) }
+  }
+  const storage = new Map(), queries = []
+  const response = params => {
+    queries.push(params)
+    return { records: [], supplementary: [], range: { from: params.from, to: params.to }, nextOffset: 100, hasMore: true }
+  }
+  const open = () => fixture(t, response, storage, BrowserDate)
+  const fields = view => view.nodes().filter(node => node.props.type === 'datetime-local')
+  const expectRange = (view, selected, from, to) => {
+    const active = ['memoryToday', 'memoryLast7Days', 'memoryLast30Days'].filter(label => view.button(label).props['aria-pressed'])
+    assert.deepEqual(active, selected ? [selected] : [])
+    assert.deepEqual(fields(view).map(node => node.props.value), [from, to])
+  }
+  const first = open()
+  expectRange(first, 'memoryLast30Days', '2026-10-22T00:00:00.000', '2026-11-20T23:59:59.999')
+  first.button('memoryToday').props.onClick()
+  first.render()
+  expectRange(first, 'memoryToday', '2026-11-20T00:00:00.000', '2026-11-20T23:59:59.999')
+  first.button('memoryLast7Days').props.onClick()
+  await first.settle()
+  first.render()
+  expectRange(first, 'memoryLast7Days', '2026-11-14T00:00:00.000', '2026-11-20T23:59:59.999')
+  assert.equal(queries.at(-1).from, new Date('2026-11-14T00:00:00').toISOString())
+  assert.equal(queries.at(-1).to, new Date('2026-11-20T23:59:59.999').toISOString())
+  assert.equal(Object.hasOwn(queries.at(-1), 'days'), false)
+
+  today = '2026-11-21T00:30:00'
+  const reopened = open()
+  await reopened.settle()
+  reopened.render()
+  expectRange(reopened, 'memoryLast7Days', '2026-11-15T00:00:00.000', '2026-11-21T23:59:59.999')
+  fields(reopened)[0].props.onChange({ currentTarget: { value: '' } })
+  reopened.render()
+  expectRange(reopened, null, '', '2026-11-21T23:59:59.999')
+  reopened.button('memoryLoadMore').props.onClick()
+  assert.equal(queries.at(-1).from, new Date('2026-11-15T00:00:00').toISOString())
+  reopened.nodes().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await reopened.settle()
+  reopened.render()
+  assert.equal(queries.at(-1).from, '')
+  assert.ok(reopened.nodes().some(node => node.children.some(child => typeof child === 'string' && child.startsWith('memoryTo: '))))
+  expectRange(open(), 'memoryLast30Days', '2026-10-23T00:00:00.000', '2026-11-21T23:59:59.999')
 })
 
 test('opening during initialization restores progress, retains failed-after-clear status, and stops polling when hidden', async t => {

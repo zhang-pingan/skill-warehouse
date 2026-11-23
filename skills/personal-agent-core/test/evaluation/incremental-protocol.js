@@ -2,7 +2,7 @@
 import { scaleProtocol, scaleMessage } from './scale-corpus.js'
 
 export const incrementalProtocol = Object.freeze({
-  version: 'b0-incremental-index-v1', expectedSourceSha256: '8f3c05d582491dab55e2f08da7866956888cf6992437781db217558a9271a3ad',
+  version: 'b0-incremental-index-v1', expectedSourceSha256: 'd3020045bb02ddb6993bb8cfd810f2abc211c7a39b6d0dd9144ac13943fc2869',
   scales: [1000, 10000, 50000], repetitions: 3, batchSize: 20,
   lanes: ['source-append', 'memory-append', 'memory-correct'], seedProtocol: scaleProtocol,
   sourceLengths: { 256: 14, 2048: 5, 8192: 1 }, memoryLengths: { 256: 14, 1024: 5, 2048: 1 },
