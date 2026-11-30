@@ -33,9 +33,10 @@ export async function apply(ctx) {
         catch (error) { if (error.code !== 'ENOENT') throw error }
         if (queries) {
           value.queries = []
-          for (const request of queries) {
+          for (const { expectedMemoryId, ...request } of queries) {
             const { value:response, elapsedMs, heartbeat } = await observeQuery(() => tool.execute(request, { signal: AbortSignal.timeout(30000) }))
-            assert.equal(response.results?.[0]?.id ?? response.sessionTasks?.[0]?.id, 'scale-task-0')
+            if (expectedMemoryId) assert.deepEqual(response.memories.map(memory => memory.id), [expectedMemoryId])
+            else assert.equal(response.results?.[0]?.id ?? response.sessionTasks?.[0]?.id, 'scale-task-0')
             value.queries.push({ request, elapsedMs, heartbeat, response })
           }
         }

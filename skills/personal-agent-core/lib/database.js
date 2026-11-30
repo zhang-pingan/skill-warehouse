@@ -1,4 +1,5 @@
 import { registerSourceText } from './source-text.js'
+import { refreshMemorySearchIndex } from './memory-search-index.js'
 import { readFileSync, readdirSync, mkdirSync, copyFileSync, statSync, lstatSync, writeFileSync, existsSync, rmSync, chmodSync, openSync, closeSync, constants } from 'node:fs'
 import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -7,6 +8,8 @@ import { sha256, nowIso } from './ids.js'
 import { FEATURE_DEFAULTS } from './config.js'
 
 const terminalExecutionStates = new Set(['succeeded', 'failed', 'cancelled', 'interrupted'])
+const SCHEMA_VERSION = 4
+const supportedSchemaVersions = new Set([1, 2, 3, SCHEMA_VERSION])
 
 const readRegularFile = file => {
   const metadata = lstatSync(file)
@@ -48,12 +51,14 @@ export class LedgerDatabase {
 
   ensureSchema() {
     const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')
-    const version = this.db.prepare('PRAGMA user_version').get().user_version
-    if (this.hasTable('evidence') && ![1, 2, 3].includes(version)) throw new Error('Memory schema requires explicit initialization before installing this version')
     this.transaction(() => {
+      const version = this.db.prepare('PRAGMA user_version').get().user_version
+      const existing = this.hasTable('evidence')
+      if (existing && !supportedSchemaVersions.has(version)) throw new Error('Memory schema requires explicit initialization before installing this version')
       this.db.exec(schema)
       this.db.exec(readFileSync(new URL('./wechat-schema.sql', import.meta.url), 'utf8'))
-      this.db.exec('PRAGMA user_version=3')
+      if (existing && version < SCHEMA_VERSION) refreshMemorySearchIndex(this.db)
+      this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
     })
   }
 
@@ -215,7 +220,7 @@ export class LedgerDatabase {
       const rows = restored.prepare('PRAGMA integrity_check').all()
       const integrityOk = rows.length === 1 && rows[0].integrity_check === 'ok'
       if (!integrityOk) throw new Error(`Backup integrity check failed: ${JSON.stringify(rows)}`)
-      if (![1, 2, 3].includes(restored.prepare('PRAGMA user_version').get().user_version)) throw new Error('Backup uses an unsupported memory schema')
+      if (!supportedSchemaVersions.has(restored.prepare('PRAGMA user_version').get().user_version)) throw new Error('Backup uses an unsupported memory schema')
       for (const row of restored.prepare('SELECT content_hash,byte_size,compressed FROM source_blobs WHERE content IS NULL').all()) {
         const body=gunzipSync(row.compressed,{maxOutputLength:this.config.maxHistoryRecordBytes})
         if(body.length!==row.byte_size||sha256(body)!==row.content_hash)throw new Error('Backup archive verification failed')
@@ -240,7 +245,7 @@ export class LedgerDatabase {
         restored.exec(readFileSync(new URL('./wechat-schema.sql', import.meta.url), 'utf8'))
         restored.prepare('INSERT OR IGNORE INTO wechat_channel(singleton,updated_at) VALUES(1,?)').run(nowIso(this.clock))
         restored.prepare('UPDATE wechat_channel SET restore_hold=1 WHERE singleton=1').run()
-        restored.exec('PRAGMA user_version=3; PRAGMA wal_checkpoint(TRUNCATE);')
+        restored.exec('PRAGMA wal_checkpoint(TRUNCATE);')
       } finally { restored.close() }
       const manifest = {
         databaseFile: path.basename(target),

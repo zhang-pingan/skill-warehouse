@@ -238,7 +238,7 @@ export class PersonalAgentService {
     }
     phase('importing')
     const history = this.flags.enabled('history.read')
-      ? await this.backgroundJobs.run('history', () => this.importHistory({ initialization: true, full: true }))
+      ? await this.importHistory({ initialization: true, full: true })
       : { skipped: true, reason: 'history-disabled' }
     const importError = this.flags.enabled('history.read') ? this.backgroundJobs.state('history').lastError : null
     if (importError) throw new Error(`本地记录已清空，但历史导入需要处理：${importError}`)
@@ -267,7 +267,9 @@ export class PersonalAgentService {
         if (Object.hasOwn(persisted, key)) { delete persisted[key]; removed = true }
       }
       this.runtimeSettings = resolveRuntimeSettings(persisted, defaultRuntimeSettings(this.config))
-      if (removed) this.database.db.prepare('UPDATE runtime_settings SET settings_json=?,updated_at=? WHERE singleton=1').run(JSON.stringify(this.runtimeSettings), nowIso())
+      const policiesChanged = Object.hasOwn(persisted, 'modelPolicies')
+        && JSON.stringify(persisted.modelPolicies) !== JSON.stringify(this.runtimeSettings.modelPolicies)
+      if (removed || policiesChanged) this.database.db.prepare('UPDATE runtime_settings SET settings_json=?,updated_at=? WHERE singleton=1').run(JSON.stringify(this.runtimeSettings), nowIso())
     }
     this.config = Object.freeze({ ...this.config, ...this.runtimeSettings })
     this.database.config = this.config
@@ -293,8 +295,34 @@ export class PersonalAgentService {
       source: this.database.db.prepare('SELECT 1 FROM runtime_settings WHERE singleton=1').get() ? 'saved-settings' : 'profile-config',
       workers: this.workerCapabilities(),
       workerMigration: parseJson(this.database.db.prepare("SELECT payload_json FROM events WHERE event_type='settings.worker_selection_migrated' ORDER BY occurred_at DESC LIMIT 1").get()?.payload_json,null),
-      jobs: this.backgroundJobs?.list().filter(job => job.name !== 'memory-initialization') ?? [],
-      progress: { history: this.lastImport, memory: this.memory.status(), inbox: this.inboxRetryStatus() },
+    }
+  }
+
+  /** Return current background jobs and add panel details only for an open panel. */
+  backgroundStatusView({ details = false } = {}) {
+    const savedJobs = this.backgroundJobs.list()
+    const jobs = savedJobs.filter(job => !['memory-initialization', 'main-session-reset', 'codex-history'].includes(job.name))
+    if (!jobs.some(job => job.name === 'memory-extraction')) jobs.push({ name: 'memory-extraction' })
+    const legacyCodex = savedJobs.find(job => job.name === 'codex-history')
+    if (legacyCodex?.lastStartedAt) {
+      const history = jobs.find(job => job.name === 'history')
+      if (!history) jobs.push({ ...legacyCodex, name: 'history', enabled: false, nextRunAt: null })
+      else {
+        const latest = (history.lastStartedAt ?? '') >= legacyCodex.lastStartedAt ? history : legacyCodex
+        const lastSuccessfulAt = [history.lastSuccessfulAt, legacyCodex.lastSuccessfulAt].filter(Boolean).sort().at(-1)
+        Object.assign(history, { lastStartedAt: latest.lastStartedAt, lastSuccessfulAt, lastError: latest.lastError })
+      }
+    }
+    const inbox = details ? this.inboxRetryStatus() : null
+    const extraction = details ? { ...this.memory.status(), ...this.analysisRuns.failures() } : this.memory.statusSummary()
+    return {
+      jobs,
+      inboxIssues: inbox
+        ? inbox.counts.some(row => ['error', 'exhausted'].includes(row.state) && row.count > 0)
+        : this.database.db.prepare(`SELECT 1 FROM inbox
+            WHERE processed_at IS NULL AND (process_error IS NOT NULL OR retry_attempts>=?) LIMIT 1`).get(this.config.inboxRetryLimit) !== undefined,
+      extraction: { ...extraction, enabled: this.config.memoryExtractionEnabled },
+      ...(details ? { history: this.lastImport, inbox } : {}),
     }
   }
 
@@ -892,7 +920,7 @@ export class PersonalAgentService {
       if (codexOnly || Object.hasOwn(result, 'dsh')) return result
       return this.importHistory({ full, initialization })
     }
-    this.importing = (async () => {
+    this.importing = this.backgroundJobs.run('history', async () => {
       const config = this.historyConfig
       const importer = this.codexImporter
       const checkpoint = historyCheckpoint(config, this.historyLifetime.signal)
@@ -917,7 +945,7 @@ export class PersonalAgentService {
       const result = { at: nowIso(), cutoff: new Date(window.cutoff).toISOString(), retentionDays: config.historyRetentionDays, codex, ...(codexOnly ? {} : { dsh }) }
       this.lastImport = { ...this.lastImport, ...result }
       return result
-    })().finally(() => { this.importing = null })
+    }).finally(() => { this.importing = null })
     return this.importing
   }
 
@@ -1004,6 +1032,30 @@ export class PersonalAgentService {
       nextRunAt: job.nextRunAt ?? null, ...this.analysisRuns.failures(options) }
   }
 
+  /** Start one tracked extraction pass unless a pass is already running. */
+  startMemoryExtraction() {
+    if (this.backgroundJobs.running.has('memory-extraction')) return
+    const run = this.memory.run()
+    this.trackOperation(this.recordMemoryExtraction(() => run), 'memory extraction')
+  }
+
+  /** Record a scheduled or manual extraction pass and its host cancellation. */
+  recordMemoryExtraction(operation = () => this.memory.run()) {
+    return this.backgroundJobs.run('memory-extraction', operation, { signal: this.historyLifetime.signal })
+  }
+
+  /** Requeue failed work and start a pass immediately when automatic extraction is paused. */
+  retryMemoryExtraction(evidenceId) {
+    if (this.memory.running || this.backgroundJobs.running.has('memory-extraction')) {
+      throw Object.assign(new Error('Retry failed extraction after the current run finishes.'), {
+        code: 'MEMORY_EXTRACTION_RUNNING', statusCode: 409,
+      })
+    }
+    const result = this.memory.retry(evidenceId)
+    if (!this.config.memoryExtractionEnabled) this.startMemoryExtraction()
+    return { ...result, running: Boolean(this.memory.running) }
+  }
+
   workerCapabilities() {
     const subagents = this.context?.get?.('subagents') ?? this.context?.subagents
     const providerCapability = name => {
@@ -1070,7 +1122,7 @@ export class PersonalAgentService {
   readQuery(kind, args = {}, { signal = null } = {}) {
     this.assertMemoryAvailable()
     const { signal: inputSignal, ...input } = args
-    const settings = Object.fromEntries(['maxHistoryRecordBytes','memoryExtractionRetryLimit','routeCandidateLimit','routeResumeThreshold'].map(key => [key, this.config[key]]))
+    const settings = Object.fromEntries(['maxHistoryRecordBytes','memoryExtractionRetryLimit','memorySearchDefaultLimit','memorySearchMaxLimit','routeCandidateLimit','routeResumeThreshold'].map(key => [key, this.config[key]]))
     return this.queryReader.run({ kind, args: input, now: this.ledger.clock(), settings, extractionRunning: !!this.memory.running, historyRead: this.flags.enabled('history.read') }, { signal: signal ?? inputSignal })
   }
 
@@ -2035,9 +2087,9 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         return this.memory.removeRelation(args.edgeId)
       }
       case 'rebuild-index': return this.memory.rebuildIndex()
-      case 'retry-extraction': return this.memory.retry(args.evidenceId ?? null)
+      case 'retry-extraction': return this.retryMemoryExtraction(args.evidenceId ?? null)
       case 'run-extraction': {
-        this.trackOperation(this.memory.run(), 'memory extraction')
+        this.startMemoryExtraction()
         return this.memoryExtractionView()
       }
       case 'remember':
@@ -2175,8 +2227,8 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         const filters = { includeCandidates: this.config.memorySearchIncludeCandidates, includeHistory: args.includeHistory !== false,
           sourceSystem: args.sourceSystem ?? null, entityId: args.entityId ?? null, from: args.from ?? null, to: args.to ?? null, asOf: args.asOf ?? null,
           ...(args.projectId == null ? {} : { projectId: args.projectId }) }
-        const result = await this.readQuery('search', { query: args.query, limit: args.limit, offset: args.offset ?? 0, ...filters }, { signal })
-        const experienceMatch = result.experiences.find(item => item.matchMode)
+        const result = await this.readQuery('search', { query: args.query, limit: args.limit, offset: args.offset ?? 0, memoryOffset: args.memoryOffset, ...filters, _topicFallback:true }, { signal })
+        const experienceMatch = result.sessionTasks.find(item => item.matchMode) ?? result.experiences.find(item => item.matchMode)
         const match = experienceMatch ? { mode: experienceMatch.matchMode, matchedTerms: experienceMatch.matchedTerms,
           minimumTermMatches: experienceMatch.minimumTermMatches } : { mode: 'all-terms' }
         const retrieval = retrievalInfo(args.query, ['memories','entities','relations','experiences','tasks','sessionTasks'].some(lane => result[lane].length), filters, match)
@@ -2197,7 +2249,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         this.flags.assert('history.read')
         const filters = { sessionId:args.sessionId??null, sort:args.sort??'relevance', projectId: args.projectId ?? null, taskId: args.sessionTaskId ?? args.taskId ?? null, sourceSystem: args.sourceSystem ?? null,
           entityId: args.entityId ?? null, from: args.from ?? null, to: args.to ?? null, includeTemporary: args.includeTemporary === true }
-        const page = await this.readQuery('history', {query:args.query,rawSearch:true,limit:args.limit ?? 20,offset:args.offset ?? 0,...filters,_matchPreviews:true}, { signal })
+        const page = await this.readQuery('history', {query:args.query,rawSearch:true,limit:args.limit ?? 20,offset:args.offset ?? 0,...filters,_matchPreviews:true,_topicFallback:true}, { signal })
         const results = page.records
         const experienceMatch = results.find(item => item.matchMode)
         const match = experienceMatch ? { mode: experienceMatch.matchMode, matchedTerms: experienceMatch.matchedTerms,
@@ -2232,7 +2284,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         this.ledger.appendEvent('inbox', args.sourceKey, 'inbox.retry_reset', { actor })
         return this.inboxRetryStatus()
       }
-      case 'retry_memory_extraction': return this.memory.retry(args.evidenceId ?? null)
+      case 'retry_memory_extraction': return this.retryMemoryExtraction(args.evidenceId ?? null)
       case 'reconcile_execution': return this.reconcileNativeExecution(args, { operator: codexMutationAuthority })
       case 'cancel_execution': this.flags.assert('task.native'); return this.cancelWorker(args.executionId, { reason: args.acceptanceSummary ?? 'cancelled by caller', agent, operator: codexMutationAuthority })
       case 'route': {

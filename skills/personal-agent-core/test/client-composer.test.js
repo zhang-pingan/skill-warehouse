@@ -217,6 +217,7 @@ function settingsDraft() {
     historyBatchSize: 32, historyBatchMs: 8, historyReadBytes: 8388608, maxImportFileBytes: 67108864,
     maxHistoryRecordBytes: 67108864, inboxRetryEnabled: true, inboxRetryIntervalMs: 30000, inboxBatchSize: 100, inboxRetryLimit: 5,
     inboxRetryBudgetMs: 100, backupEnabled: true, backupIntervalMs: 86400000, backupRetention: 14, memoryExtractionEnabled: true, memorySearchIncludeCandidates: false,
+    memorySearchDefaultLimit: 20, memorySearchMaxLimit: 100,
     memoryExtractionIntervalMs: 300000, memoryExtractionBatchSize: 12, memoryExtractionRetryLimit: 3, memoryExtractionBudgetMs: 600000,
     cleanupEnabled: true, cleanupIntervalMs: 86400000, semanticRoutingEnabled: true, taskAssociationBudgetMs: 120000,
     taskAssociationInputChars: 48000, taskAssociationOutputChars: 12000, taskAssociationModelPolicy: '',
@@ -234,6 +235,7 @@ function settingsTestScope(React, overrides = {}) {
     React, h, settingUnits: clientSettingUnits, settingsToDraft: value => value, settingsFromDraft: value => value,
     analysisPolicies: ['memoryExtractionModelPolicy', 'taskAssociationModelPolicy'], codexSettingKeys: ['codexWorkerEnabled', 'codexHistoryEnabled'],
     settingsErrors: () => ({}), SettingsSelect: props => h('button', props),
+    usePolicyEfforts: () => ({}), policyEffortQuery: () => '',
     SettingsIconAction: ({ label, disabled, onClick }) => h('button', { type: 'button', 'aria-label': label, disabled, onClick }, label),
     MainSessionControls: 'MainSessionControls', WechatControls: 'wechat-controls', Button: 'button', Switch: 'switch', Checkbox: 'checkbox', Menu: 'menu', Tooltip: 'tooltip',
     IconRefreshOutlineRegular: 'refresh', IconPlusOutlineRegular: 'plus', IconTrashOutlineRegular: 'trash',
@@ -293,7 +295,7 @@ test('settings section renders native toggles and structured editors without JSO
   assert.equal(nodes.some(node => node.type === 'button' && node.children?.includes('settingsSave')), false)
   assert.equal(nodes.filter(node => node.type === 'checkbox').length, 4)
   assert.deepEqual(nodes.filter(node => node.props?.className === 'pac-settings-preset-description').map(node => node.children[0]), ['standard', 'cordis', 'ptc', 'minimal'])
-  assert.match(client.slice(start, end), /pac-job-table/)
+  assert.equal(nodes.some(node => node.children?.includes('jobs') || node.props?.['aria-label'] === 'jobsRefresh'), false)
   assert.match(client.slice(start, end), /pac-settings-preset-list/)
 })
 
@@ -331,9 +333,9 @@ test('settings draft serializes structured rules and model policies with normali
   const helpers = runInNewContext(`(() => { ${client.slice(start, end)}; return { settingsToDraft, settingsFromDraft } })()`)
   const draft = helpers.settingsToDraft(settingsDraft())
   draft.importIntervalMs = 90
-  draft.memoryExtractionModelPolicy = ' analysis '
-  draft.modelPolicies = [{ _key: 'policy-0', name: ' analysis ', worker: 'dsh_subagent', provider: ' openai ', model: ' model-x ', effort: 'high' }]
-  draft.workerModelPolicies = { dsh_standard: ' analysis ' }
+  draft.memoryExtractionModelPolicy = 'policy-0'
+  draft.modelPolicies = [{ _key: 'policy-0', name: ' analysis ', provider: ' openai ', model: ' model-x ', effort: 'high' }]
+  draft.workerModelPolicies = { dsh_standard: 'policy-0' }
   const normalized = JSON.parse(JSON.stringify(helpers.settingsFromDraft(draft)))
   assert.equal(normalized.importIntervalMs, 5400000)
   assert.equal(normalized.memoryExtractionModelPolicy, 'analysis')

@@ -8,6 +8,8 @@ import { registerWechatInteractions } from './lib/wechat-interactions.js'
 import { executionProjection } from './lib/execution-projection.js'
 import { ExecutionResults } from './lib/execution-results.js'
 import { wechatProjection } from './lib/wechat-projection.js'
+import { modelPolicyEfforts, validateModelPolicyEfforts } from './lib/model-policy-efforts.js'
+import { MAX_TOOL_RESULT_LIMIT, resolveRuntimeSettings } from './lib/runtime-settings.js'
 
 export const Config = { '~standard': { version: 1, vendor: 'personal-agent', validate(input) {
   try { return { value: resolveConfig(input) } } catch (error) { return { issues: [{ message: error.message }] } }
@@ -27,8 +29,9 @@ export const TOOL = {
     historyMessageId: {type:'string',description:'Read staged or unassigned original message without fabricating evidence or a task.'},
     sessionTaskId: {type:'string',description:'Stable historical task id for memory_get, route and execute. Continuing it retains its original native session.'},
     offset: {type:'integer',minimum:0,description:'Task-level query or message-page offset.'},
+    memoryOffset: {type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER,description:'For the next memories page in memory_search, pass memoryPage.nextOffset with the same query and filters.'},
     action: { type: 'string', enum: ['health','import_history','search_history','memory_search','memory_get','remember','correct_memory','confirm_memory','confirm_entity','retract_memory','forget_memory','retry_memory_extraction','list_tasks','get_task','create_task','create_step','list_steps','transition_step','transition_task','record_acceptance','finish_execution','cancel_execution','link_project_location','route','route_feedback','execute','list_approvals','feature_flags','backup','verify_backup'] },
-    query: { type: 'string', description: 'Concise topical terms. Historical matches are grouped and paginated by session task across hot and archived sources. Read coverage before interpreting no matches; use memory_get with sessionTaskId then evidenceId for original sources.' }, content: { type: 'string' }, projectId: { type: 'string', description: 'Ledger project ID for scoped search. Pass the same ID to memory_get when reading those results.' }, taskId: { type: 'string' }, memoryId: { type: 'string' }, entityId: { type: 'string' }, edgeId: { type: 'string' }, evidenceId: { type: 'string' }, predicate: { type: 'string' }, value: { type: 'object', additionalProperties: true }, entityName: { type: 'string' }, entityType: { type: 'string', enum: ['user','project','repository','person','tool','task','session','artifact','other'] }, kind: { type: 'string', enum: ['fact','reflection','decision','summary','objective','correction','follow_up'] }, includeHistory: { type: 'boolean', description: 'memory_search only: include task-index and raw-message recall grouped by historical task, default true. list_tasks always reads only the persistent task ledger.' }, sourceSystem: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, asOf: { type: 'string', description: 'Recall facts valid at this ISO timestamp with timezone; defaults to now. from/to filter source or record dates.' }, limit: { type: 'integer', minimum: 1, maximum: 200 },
+    query: { type: 'string', description: 'Concise topical terms. Historical matches are grouped and paginated by session task across hot and archived sources. Read coverage before interpreting no matches; use memory_get with sessionTaskId then evidenceId for original sources.' }, content: { type: 'string' }, projectId: { type: 'string', description: 'Ledger project ID for scoped search. Pass the same ID to memory_get when reading those results.' }, taskId: { type: 'string' }, memoryId: { type: 'string' }, entityId: { type: 'string' }, edgeId: { type: 'string' }, evidenceId: { type: 'string' }, predicate: { type: 'string' }, value: { type: 'object', additionalProperties: true }, entityName: { type: 'string' }, entityType: { type: 'string', enum: ['user','project','repository','person','tool','task','session','artifact','other'] }, kind: { type: 'string', enum: ['fact','reflection','decision','summary','objective','correction','follow_up'] }, includeHistory: { type: 'boolean', description: 'memory_search only: include task-index and raw-message recall grouped by historical task, default true. list_tasks always reads only the persistent task ledger.' }, sourceSystem: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, asOf: { type: 'string', description: 'Recall facts valid at this ISO timestamp with timezone; defaults to now. from/to filter source or record dates.' }, limit: { type: 'integer', minimum: 1, maximum: MAX_TOOL_RESULT_LIMIT, description: 'Maximum results per group. memory_search uses the configured default when omitted and caps the request at the configured maximum.' },
     stepId: { type: 'string' }, constraints: { type: 'array', items: { type: 'string' } }, requiredArtifacts: { type: 'array', items: { type: 'string' } },
     objective: { type: 'string', description: 'For route and execute, retain the user’s choice or uncertainty. Put each referenced task name in quotation marks when the user names two tasks.' }, sourceKey: { type: 'string' }, parentTaskId: { type: 'string' }, state: { type: 'string', description: 'Target task state for transition_task.' }, expectedState: { type: 'string', description: 'Current task state required by transition_task.' },
     dependencies: { type: 'array', maxItems: 32, items: { type: 'string' } }, correction: { type: 'object', additionalProperties: true }, outcome: { type: 'string', enum: ['accepted','corrected','rejected'] }, routeDecisionId: { type: 'string' },
@@ -172,9 +175,26 @@ export function apply(ctx, pluginConfig = {}) {
       return { task: service.createAssistantTask(body) }
     }))
     const settingsView = async () => ({ ...service.runtimeSettingsView(), presets: await ctx.agentPresets.list() })
-    disposers.push(route('/settings', ['GET', 'PUT'], async req => {
+    disposers.push(route('/settings/model-efforts', 'GET', async (req, signal) => {
+      const query = new URL(req.url, 'http://localhost').searchParams
+      const model = query.get('model')?.trim()
+      if (!model) throw new TypeError('Model ID must be nonempty')
+      const provider = query.get('provider')?.trim()
+      const codex = query.get('codex') === 'true'
+      return modelPolicyEfforts({ llm: ctx.llm, adapter: service.adapter }, { provider, model, codex }, signal)
+    }))
+    disposers.push(route('/settings', ['GET', 'PUT'], async (req, signal) => {
       if (req.method === 'GET') return settingsView()
-      const updated = service.updateRuntimeSettings(await requestJson(req))
+      const input = await requestJson(req)
+      const policyKeys = ['modelPolicies', 'workerModelPolicies', 'memoryExtractionModelPolicy', 'taskAssociationModelPolicy']
+      if (input && policyKeys.some(key => Object.hasOwn(input, key))) {
+        const previous = service.runtimeSettings
+        const next = resolveRuntimeSettings(input, previous)
+        await validateModelPolicyEfforts({ llm: ctx.llm, adapter: service.adapter }, previous, next, signal)
+        signal.throwIfAborted()
+        if (service.runtimeSettings !== previous) throw Object.assign(new Error('Settings changed during model validation. Apply the edit again.'), { statusCode: 409 })
+      }
+      const updated = service.updateRuntimeSettings(input)
       if (Object.keys(updated.settings).some(key => key.startsWith('wechat') && updated.previous[key] !== updated.settings[key])) await service.wechat?.sync()
       if (service.mainTitleNeedsApply) { await service.mainSession.ensure(); service.mainTitleNeedsApply = false }
       syncBackgroundTimers?.({ historyBecameEnabled: !updated.previous.historyPeriodicSyncEnabled && updated.settings.historyPeriodicSyncEnabled })
@@ -204,7 +224,7 @@ export function apply(ctx, pluginConfig = {}) {
       const codexChange = await service.setCodexHistoryEnabled(body.enabled)
       if (body.enabled && !codexChange.unchanged && service.flags.enabled('history.read')) {
         service.trackOperation(async () => {
-          const result = await service.backgroundJobs.run('codex-history', () => service.importHistory({ codexOnly: true }))
+          const result = await service.importHistory({ codexOnly: true })
           if (!result.codex.skipped) await extractAfterHistory()
         }, 'Codex history import')
       }
@@ -217,6 +237,9 @@ export function apply(ctx, pluginConfig = {}) {
         version:params.get('version'), rawSearch: params.get('rawSearch') === 'true', sourceSystem: params.get('source'), entityId: params.get('entityId'), from: params.get('from'), to: params.get('to'),
         limit: Number(params.get('limit') ?? 50), offset: Number(params.get('offset') ?? 0) }, { signal })
     }))
+    disposers.push(route('/background-status', 'GET', req => service.backgroundStatusView({
+      details: new URL(req.url, 'http://localhost').searchParams.get('details') === 'true',
+    })))
     disposers.push(route('/memory/extraction', 'GET', req => service.memoryExtractionView({cursor:new URL(req.url,'http://localhost').searchParams.get('cursor')})))
     disposers.push(route('/memory/initialization', ['GET', 'POST'], async req => {
       if (req.method === 'GET') return service.memoryInitializationView()
@@ -282,7 +305,7 @@ export function apply(ctx, pluginConfig = {}) {
     } }))
     for (const dispose of disposers) yield dispose
     let disposed = false
-    const replaceInterval = (name, enabled, intervalMs, callback, afterRun = null) => {
+    const replaceInterval = (name, enabled, intervalMs, callback, { afterRun, recordsRun = false } = {}) => {
       const current = backgroundTimers.get(name)
       if (enabled && current?.intervalMs === intervalMs) return false
       if (!enabled && !current) { service.backgroundJobs?.configure(name, false, intervalMs); return false }
@@ -293,7 +316,9 @@ export function apply(ctx, pluginConfig = {}) {
       const stop = ctx.timer?.interval(() => {
         if (!service.memoryInitializationOperation && !disposed) service.trackOperation(async () => {
           if (service.memoryInitializationOperation || disposed) return
-          await service.backgroundJobs.tick(name, callback)
+          service.backgroundJobs.advanceSchedule(name)
+          if (recordsRun) await callback()
+          else await service.backgroundJobs.run(name, callback)
           if (!service.memoryInitializationOperation && !disposed) await afterRun?.()
         }, name)
       }, intervalMs)
@@ -303,7 +328,7 @@ export function apply(ctx, pluginConfig = {}) {
     const extractAfterHistory = () => {
       if (service.config.memoryExtractionEnabled && !service.memoryInitializationOperation && !disposed) {
         return service.trackOperation(
-          () => service.backgroundJobs.run('memory-extraction', () => service.memory.run()),
+          () => service.recordMemoryExtraction(),
           'memory extraction',
         )
       }
@@ -312,18 +337,18 @@ export function apply(ctx, pluginConfig = {}) {
       if (!backgroundStarted || disposed) return
       const settings = service.runtimeSettingsView().settings
       replaceInterval('history', settings.historyPeriodicSyncEnabled, settings.importIntervalMs,
-        () => service.importHistory(), extractAfterHistory)
+        () => service.importHistory(), { afterRun: extractAfterHistory, recordsRun: true })
       replaceInterval('worker-heartbeat', settings.workerHeartbeatEnabled, settings.workerHeartbeatMs, () => service.heartbeatWorkers())
       replaceInterval('inbox', settings.inboxRetryEnabled, settings.inboxRetryIntervalMs,
         async () => { await service.retryInboxProjections(); await service.results?.kick() })
       replaceInterval('memory-extraction', settings.memoryExtractionEnabled, settings.memoryExtractionIntervalMs,
-        () => service.memory.run())
+        () => service.recordMemoryExtraction(), { recordsRun: true })
       replaceInterval('cleanup', settings.cleanupEnabled, settings.cleanupIntervalMs,
         () => service.ledger.history.archive())
       replaceInterval('backup', settings.backupEnabled, settings.backupIntervalMs,
         () => service.createBackup())
       if ((startup && settings.historyStartupSyncEnabled) || historyBecameEnabled) {
-        service.trackOperation(async () => { await service.backgroundJobs.run('history', () => service.importHistory({full:startup})); await extractAfterHistory() }, 'history import')
+        service.trackOperation(async () => { await service.importHistory({ full: startup }); await extractAfterHistory() }, 'history import')
       }
     }
     const startup = Promise.withResolvers()

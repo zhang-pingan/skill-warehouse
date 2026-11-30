@@ -39,6 +39,49 @@ function fixture(overrides = {}) {
 function barrier() { return Promise.withResolvers() }
 async function settle(store) { await store.flush(); await store.flush() }
 
+test('clearing the provider of a shared policy requires removing its DSH references first', async () => {
+  const f = fixture()
+  await f.store.load()
+  const policy = { _key: 'shared', name: 'shared', provider: 'fixture', model: 'model' }
+  f.store.edit({ modelPolicies: [policy], memoryExtractionModelPolicy: policy._key, workerModelPolicies: { codex: policy._key } }, true)
+  await settle(f.store)
+  f.store.edit({ modelPolicies: [{ ...policy, provider: '' }] }, true)
+  await settle(f.store)
+  assert.equal(f.store.getSnapshot().formErrors['policy-shared-provider'], 'settingsDshPolicyProviderRequired')
+  assert.equal(f.saved().modelPolicies.shared.provider, 'fixture')
+  f.store.edit({ memoryExtractionModelPolicy: '' }, true)
+  await settle(f.store)
+  assert.deepEqual(f.saved().modelPolicies.shared, { model: 'model' })
+  assert.equal(f.saved().workerModelPolicies.codex, 'shared')
+  await f.store.dispose()
+})
+
+test('blank and duplicate names never retarget other policy references', async () => {
+  const f = fixture()
+  await f.store.load()
+  const alpha = { _key: 'first', name: 'alpha', provider: 'fixture', model: 'one' }
+  const beta = { _key: 'second', name: 'beta', provider: 'fixture', model: 'two' }
+  f.store.edit({ modelPolicies: [alpha, beta], memoryExtractionModelPolicy: alpha._key,
+    taskAssociationModelPolicy: beta._key, workerModelPolicies: { dsh_cordis: alpha._key, codex: '' } }, true)
+  await settle(f.store)
+  f.store.edit({ modelPolicies: [{ ...alpha, name: '' }, beta] }, true)
+  await settle(f.store)
+  assert.equal(f.store.getSnapshot().formErrors['policy-first-name'], 'settingsRequired')
+  f.store.edit({ modelPolicies: [{ ...alpha, name: ' beta ' }, beta] }, true)
+  await settle(f.store)
+  assert.equal(f.store.getSnapshot().formErrors['policy-first-name'], 'settingsPolicyNameDuplicate')
+  assert.equal(f.store.getSnapshot().formErrors['policy-second-name'], 'settingsPolicyNameDuplicate')
+  assert.equal(f.writes.length, 1)
+  const remote = { _key: 'third', name: 'remote', model: 'three' }
+  f.store.edit({ modelPolicies: [{ ...alpha, name: 'gamma' }, beta, remote] }, true)
+  await settle(f.store)
+  assert.equal(f.saved().memoryExtractionModelPolicy, 'gamma')
+  assert.equal(f.saved().taskAssociationModelPolicy, 'beta')
+  assert.deepEqual(f.saved().workerModelPolicies, { dsh_cordis: 'gamma', codex: '' })
+  assert.deepEqual(f.saved().modelPolicies.remote, { model: 'three' })
+  await f.store.dispose()
+})
+
 test('switches apply only their changed field and pending edits survive page subscriptions', async () => {
   const f = fixture(); await f.store.load()
   const unsubscribe = f.store.subscribe(() => {})
@@ -51,6 +94,22 @@ test('switches apply only their changed field and pending edits survive page sub
   await f.store.flush()
   assert.equal(f.saved().hotHistoryDays, 45)
   assert.equal(f.timers.size, 0)
+  await f.store.dispose()
+})
+
+test('background extraction controls persist the settings toggle and preserve unrelated drafts', async () => {
+  const f = fixture()
+  const signal = new AbortController().signal
+  await f.store.setAutomaticExtraction(false, signal)
+  await f.store.load()
+  assert.equal(f.store.getSnapshot().draft.memoryExtractionEnabled, false)
+
+  f.store.edit({ modelPolicies: [{ _key: 'draft', name: '', provider: '', model: '' }] })
+  await f.store.setAutomaticExtraction(true, signal)
+  await settle(f.store)
+  assert.deepEqual(f.writes, [{ memoryExtractionEnabled: false }, { memoryExtractionEnabled: true }])
+  assert.equal(f.store.getSnapshot().draft.memoryExtractionEnabled, true)
+  assert.equal(f.store.getSnapshot().draft.modelPolicies[0]._key, 'draft')
   await f.store.dispose()
 })
 
@@ -72,16 +131,17 @@ test('an in-flight write cannot replace a newer edit and writes remain serial', 
 
 test('unfinished numeric and model policy edits stay visible while unrelated valid changes apply', async () => {
   const f = fixture(); await f.store.load()
-  f.store.edit({ hotHistoryDays: '', modelPolicies: [{ _key: 'new', name: 'analysis', worker: 'dsh_subagent', provider: '', model: '' }] })
+  f.store.edit({ hotHistoryDays: '', modelPolicies: [{ _key: 'new', name: 'analysis', provider: '', model: '' }] })
   f.store.edit({ backupEnabled: false }, true)
   await settle(f.store)
   assert.deepEqual(f.writes, [{ backupEnabled: false }])
   assert.equal(f.store.getSnapshot().saveState, 'invalid')
   assert.equal(f.store.getSnapshot().draft.hotHistoryDays, '')
-  assert.ok(f.store.getSnapshot().formErrors['policy-new-provider'])
-  f.store.edit({ hotHistoryDays: 40, modelPolicies: [{ _key: 'new', name: 'analysis', worker: 'dsh_subagent', provider: 'fixture', model: 'model', effort: '' }] })
+  assert.ok(f.store.getSnapshot().formErrors['policy-new-model'])
+  f.store.edit({ hotHistoryDays: 40, modelPolicies: [{ _key: 'new', name: 'analysis', provider: '', model: 'model', effort: '' }] })
   await settle(f.store)
   assert.equal(f.saved().modelPolicies.analysis.model, 'model')
+  assert.equal(f.saved().modelPolicies.analysis.provider, undefined)
   assert.equal(f.saved().hotHistoryDays, 40)
   await f.store.dispose()
 })
@@ -101,11 +161,11 @@ test('coupled heartbeat settings apply atomically after the pair becomes valid',
 test('locating prioritizes the latest invalid edit, and clearing restores only blocked settings', async () => {
   const f = fixture(); await f.store.load()
   f.store.edit({ hotHistoryDays: '' })
-  f.store.edit({ modelPolicies: [{ _key: 'blank', name: '', worker: 'dsh_subagent', provider: '', model: '' }] }, false, 'policy-blank-model')
+  f.store.edit({ modelPolicies: [{ _key: 'blank', name: '', provider: '', model: '' }] }, false, 'policy-blank-model')
   f.store.edit({ backupEnabled: false }, true)
   await settle(f.store)
   assert.equal(f.store.getSnapshot().saveState, 'invalid')
-  assert.deepEqual(plain(f.store.invalidFields()), ['policy-blank-model', 'policy-blank-name', 'policy-blank-provider', 'hotHistoryDays'])
+  assert.deepEqual(plain(f.store.invalidFields()), ['policy-blank-model', 'policy-blank-name', 'hotHistoryDays'])
 
   f.store.edit({ workerHeartbeatMs: 150 })
   f.store.clearInvalid()

@@ -175,8 +175,8 @@ test('incomplete semantic classification cannot turn existing work into a new wo
   const {service}=await fixture(t,{
     semanticRoutingEnabled:true,
     modelPolicies:{
-      extraction:{worker:'dsh_subagent',provider:'fixture',model:'extraction'},
-      association:{worker:'dsh_subagent',provider:'fixture',model:'association',effort:'low'},
+      extraction:{provider:'fixture',model:'extraction'},
+      association:{provider:'fixture',model:'association',effort:'low'},
     },
     memoryExtractionModelPolicy:'extraction',
     taskAssociationModelPolicy:'association',
@@ -1059,7 +1059,9 @@ test('a new DSH worker outside the shared allowlist never starts and does not fa
 })
 
 test('a new Codex worker uses its native configured default and records the exact dispatched directory',async t=>{
-  const {service,root}=await fixture(t,{defaultWorkerPriority:'codex',allowedWorkspaceRoots:[]})
+  const {service,root}=await fixture(t,{defaultWorkerPriority:'codex',allowedWorkspaceRoots:[],
+    modelPolicies:{shared:{provider:'dsh-provider',model:'shared-model',effort:'high'}},
+    workerModelPolicies:{dsh_standard:'shared',codex:'shared'}})
   const calls=adapter(service,root),native=service.adapter.request
   const configured=path.join(root,'codex-projectless')
   service.adapter.request=async(method,params)=>{
@@ -1070,6 +1072,10 @@ test('a new Codex worker uses its native configured default and records the exac
   }
   const result=await service.executeObjective({objective:'Build a report',intent:'new',requestId:'native-default'},{codexMutationAuthority:true,callerWorkspaceRoot:root})
   const start=calls.find(call=>call.method==='thread/start'),turn=calls.find(call=>call.method==='turn/start')
+  assert.equal(start.params.model,'shared-model')
+  assert.equal(Object.hasOwn(start.params,'modelProvider'),false)
+  assert.equal(turn.params.model,'shared-model')
+  assert.equal(turn.params.effort,'high')
   assert.match(start.params.cwd,new RegExp(`${configured}/\\d{4}-\\d{2}-\\d{2}/build-a-report$`))
   assert.equal(turn.params.cwd,start.params.cwd)
   assert.deepEqual(start.params.runtimeWorkspaceRoots,[start.params.cwd])

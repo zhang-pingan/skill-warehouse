@@ -26,6 +26,27 @@ function ingest(ledger, text, sourceType = 'message') {
   })
 }
 
+test('memory recall normalizes indexed text and keeps exact source quotations', () => {
+  const f = memoryFixture()
+  try {
+    const exact = '发布流程 ＡＢＣ＿４２ 使用 CAFÉ 审批。'
+    const other = '发布流程 ＡＢＣ＿４２０ 使用 CAFÉ 审批。'
+    const source = ingest(f.ledger, exact)
+    const distraction = ingest(f.ledger, other, 'other-message')
+    const memory = f.service.memory.createRecord({
+      kind: 'fact', content: exact, state: 'user-stated', createdBy: 'user', evidence: [{ id: source.evidenceId, quote: exact }],
+    })
+    f.service.memory.createRecord({
+      kind: 'fact', content: other, state: 'user-stated', createdBy: 'user', evidence: [{ id: distraction.evidenceId, quote: other }],
+    })
+    const recall = () => f.service.memory.search('发布流程 ABC_42 café').memories
+    assert.deepEqual(recall().map(record => record.id), [memory.id])
+    assert.equal(recall()[0].sources[0].quote, exact)
+    f.service.memory.rebuildIndex()
+    assert.deepEqual(recall().map(record => record.id), [memory.id])
+  } finally { f.close() }
+})
+
 test('memory browser lists every lane with empty filters and rejects punctuation-only matches', () => {
   const f = memoryFixture()
   try {

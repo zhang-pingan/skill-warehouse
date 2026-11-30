@@ -37,6 +37,18 @@ test('memory recall requires all complete query terms and keeps retired records 
   } finally { f.close() }
 })
 
+test('memory recall combines a source-backed entity alias with the memory topic', () => {
+  const f = setup()
+  try {
+    const source = f.source('Northstar is also called NStar. Release window is Tuesday.')
+    const entity = f.memory.ensureEntity({ name: 'Northstar', type: 'project', state: 'user-stated',
+      evidenceId: source.evidenceId, quote: 'Northstar is also called NStar.', aliases: ['NStar'] })
+    const memory = f.memory.createRecord({ kind: 'fact', content: 'Release window is Tuesday.', entityId: entity.id,
+      state: 'user-stated', createdBy: 'user', evidence: [{ id: source.evidenceId, quote: 'Release window is Tuesday.' }] })
+    assert.deepEqual(f.memory.search('NStar Release window').memories.map(row => row.id), [memory.id])
+  } finally { f.close() }
+})
+
 test('recall finds late Chinese fragments and applies the result limit after excluding temporary and split matches', () => {
   const f = setup()
   try {

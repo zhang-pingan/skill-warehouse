@@ -15,6 +15,7 @@ function setup(options={}) {
 }
 const description=(id,title)=>({id,title,goal:title,summary:title+' outcome remains unverified',state:'uncertain'})
 
+
 test('ownership repair names omitted messages and publishes only the complete corrected response',async()=>{
   const f=setup();try{
     for(let i=0;i<4;i++)f.stage(`Project source ${i}`,i)
@@ -154,6 +155,7 @@ test('task activity requires a source in the requested interval; raw recall may 
   assert.throws(()=>f.history.get(task.id,{offset:1,version:detail.version}),/changed during paging/)
  }finally{f.close()}
 })
+
 
 test('entity-only extraction remains connected to its task and publication failures reject the run callback',async()=>{
  const f=setup();try{

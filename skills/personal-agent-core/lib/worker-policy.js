@@ -45,7 +45,9 @@ export function resolveWorkerPolicy(config, args, availability) {
   const capabilities = config.workerCapabilities[selected.worker] ?? []
   if ((args.requestedCapabilities ?? []).some(item => !capabilities.includes(item))) throw Object.assign(new Error('所选 worker 未配置请求的能力，请检查 worker 能力设置。'), { code: 'WORKER_CAPABILITY_UNAVAILABLE' })
   const policyName = config.workerModelPolicies[priority]
-  const model = policyName ? config.modelPolicies[policyName] : null
-  if (policyName && model?.worker !== selected.worker) throw new TypeError(`Invalid worker model policy: ${policyName}`)
+  const policy = policyName ? config.modelPolicies[policyName] : null
+  const model = policy && selected.worker === 'codex'
+    ? { model: policy.model, ...(policy.effort ? { effort: policy.effort } : {}) }
+    : policy
   return { ...selected, priority, selection: specified ? 'model-dsh-plugin' : 'configured-default', model, rejected: [] }
 }

@@ -62,6 +62,8 @@ export function resolveConfig(input = {}, env = process.env) {
     taskAssociationModelPolicy: input.taskAssociationModelPolicy ?? null,
     memoryExtractionEnabled: bool(input.memoryExtractionEnabled, true),
     memorySearchIncludeCandidates: bool(input.memorySearchIncludeCandidates, false),
+    memorySearchDefaultLimit: 20,
+    memorySearchMaxLimit: 100,
     memoryExtractionIntervalMs: positiveInteger(input, 'memoryExtractionIntervalMs', 300_000),
     memoryExtractionBatchSize: positiveInteger(input, 'memoryExtractionBatchSize', 12),
     memoryExtractionBudgetMs: positiveInteger(input, 'memoryExtractionBudgetMs', 600_000),

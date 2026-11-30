@@ -17,6 +17,8 @@ test('runtime settings validate user-editable values and keep first-run Cordis d
   assert.equal(defaults.historyPeriodicSyncEnabled, true)
   assert.equal(defaults.codexWorkerEnabled, false)
   assert.equal(defaults.memorySearchIncludeCandidates, false)
+  assert.equal(defaults.memorySearchDefaultLimit, 20)
+  assert.equal(defaults.memorySearchMaxLimit, 100)
   assert.throws(() => resolveRuntimeSettings({ memorySearchIncludeCandidates: 'true' }, defaults), /must be a boolean/)
   assert.equal(defaults.dshWorkerEnabled, false)
   assert.deepEqual(defaults.dshWorkerPresets, ['standard', 'cordis'])
@@ -65,6 +67,8 @@ test('runtime settings persist across service restarts and update extraction ato
       historyBatchSize: 16,
       memoryExtractionEnabled: false,
       memorySearchIncludeCandidates: true,
+      memorySearchDefaultLimit: 12,
+      memorySearchMaxLimit: 160,
       defaultLanguage: 'en',
     })
     assert.equal(changed.previous.historySyncEnabled, true)
@@ -86,6 +90,10 @@ test('runtime settings persist across service restarts and update extraction ato
     assert.equal(second.runtimeSettingsView().settings.backupRetention, 21)
     assert.equal(second.runtimeSettingsView().settings.memoryExtractionEnabled, false)
     assert.equal(second.runtimeSettingsView().settings.memorySearchIncludeCandidates, true)
+    assert.equal(second.runtimeSettingsView().settings.memorySearchDefaultLimit, 12)
+    assert.equal(second.runtimeSettingsView().settings.memorySearchMaxLimit, 160)
+    assert.equal((await second.operate({ action: 'memory_search', query: 'no results' })).memoryPage.limit, 12)
+    assert.equal((await second.operate({ action: 'memory_search', query: 'no results', limit: 200 })).memoryPage.limit, 160)
     assert.equal(second.runtimeSettingsView().settings.defaultLanguage, 'en')
   } finally {
     await second?.dispose()
@@ -113,6 +121,7 @@ test('legacy analysis and Codex settings migrate once and support independent ov
   const modelPolicies = {
     shared: { worker: 'dsh_subagent', provider: 'fixture', model: 'shared' },
     fast: { worker: 'dsh_subagent', provider: 'fixture', model: 'fast' },
+    remote: { worker: 'codex', model: 'remote' },
   }
   const config = resolveConfig({ dataDir: root, codexHome: path.join(root, 'codex'),
     modelPolicies, backgroundModelPolicy: 'shared', taskAssociationModelPolicy: null })
@@ -124,6 +133,7 @@ test('legacy analysis and Codex settings migrate once and support independent ov
     initial.database.db.prepare('INSERT INTO runtime_settings VALUES(1,?,?)').run(JSON.stringify({
       modelPolicies, backgroundModelPolicy: 'shared', analysisInputChars: 64000, analysisOutputChars: 8000,
       analysisBudgetMs: 60000, codexWorkerEnabled: true,
+      workerModelPolicies: { codex: 'remote', dsh_standard: 'shared' },
     }), new Date().toISOString())
   } finally { await initial.dispose() }
   const migrated = new PersonalAgentService(config)
@@ -136,11 +146,31 @@ test('legacy analysis and Codex settings migrate once and support independent ov
     assert.equal(migrated.config.taskAssociationBudgetMs, 60000)
     assert.equal(migrated.config.taskAssociationModelPolicy, 'shared')
     const row = migrated.database.db.prepare('SELECT settings_json FROM runtime_settings').get()
-    assert.equal(Object.hasOwn(JSON.parse(row.settings_json), 'backgroundModelPolicy'), false)
+    const saved = JSON.parse(row.settings_json)
+    assert.equal(Object.hasOwn(saved, 'backgroundModelPolicy'), false)
+    assert.deepEqual(saved.modelPolicies, {
+      shared: { model: 'shared', provider: 'fixture' },
+      fast: { model: 'fast', provider: 'fixture' },
+      remote: { model: 'remote' },
+    })
+    assert.deepEqual(saved.workerModelPolicies, { codex: 'remote', dsh_standard: 'shared' })
     migrated.updateRuntimeSettings({ taskAssociationModelPolicy: 'fast', taskAssociationInputChars: 32000 })
     assert.equal(migrated.config.memoryExtractionModelPolicy, 'shared')
     assert.equal(migrated.config.memoryExtractionInputChars, 64000)
     assert.equal(migrated.config.taskAssociationModelPolicy, 'fast')
     assert.equal(migrated.config.taskAssociationInputChars, 32000)
   } finally { await migrated.dispose() }
+})
+
+test('a model policy may be shared while provider-free policies only work for Codex', () => {
+  const defaults = defaultRuntimeSettings(resolveConfig())
+  const modelPolicies = { shared: { model: 'shared', provider: 'fixture', effort: 'high' }, remote: { model: 'remote' } }
+  const settings = resolveRuntimeSettings({ modelPolicies, memoryExtractionModelPolicy: 'shared', taskAssociationModelPolicy: 'shared',
+    workerModelPolicies: { codex: 'shared', dsh_standard: 'shared', dsh_cordis: 'shared' } }, defaults)
+  assert.deepEqual(settings.modelPolicies, modelPolicies)
+  assert.equal(resolveRuntimeSettings({ workerModelPolicies: { codex: 'remote' } }, settings).workerModelPolicies.codex, 'remote')
+  assert.throws(() => resolveRuntimeSettings({ memoryExtractionModelPolicy: 'remote' }, settings), /provider ID/)
+  assert.throws(() => resolveRuntimeSettings({ taskAssociationModelPolicy: 'remote' }, settings), /provider ID/)
+  assert.throws(() => resolveRuntimeSettings({ workerModelPolicies: { dsh_cordis: 'remote' } }, settings), /incompatible/)
+  assert.throws(() => resolveRuntimeSettings({ modelPolicies: { shared: modelPolicies.shared, ' shared ': modelPolicies.shared } }, settings), /Duplicate model policy name/)
 })

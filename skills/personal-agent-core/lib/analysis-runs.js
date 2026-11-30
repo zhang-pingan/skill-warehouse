@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { backgroundLanguage } from './session-history.js'
-import { managedAnalysis } from './managed-analysis.js'
+import { AnalysisModelError, analysisFailure, managedAnalysis } from './managed-analysis.js'
 
 /** Operational run metadata; complete inputs and outputs remain in Harness Session logs. */
 export class AnalysisRuns {
@@ -30,7 +31,8 @@ export class AnalysisRuns {
     return this.db.prepare('SELECT * FROM analysis_runs WHERE purpose=? ORDER BY started_at DESC,run_id DESC LIMIT ?').all(purpose, limit).map(row => ({
       id: row.run_id, state: row.state, startedAt: row.started_at, finishedAt: row.finished_at,
       sessionId: row.session_id, parentSessionId: row.parent_session_id, logAvailable: row.log_available === 1, inputCount: row.input_count,
-      result: row.result_json ? JSON.parse(row.result_json) : null, error: row.error,
+      result: row.state === 'succeeded' && row.result_json ? JSON.parse(row.result_json) : null, error: row.error,
+      failure: row.state === 'failed' && row.result_json ? JSON.parse(row.result_json).failure : null,
       model: row.model_json ? JSON.parse(row.model_json) : null,
     }))
   }
@@ -43,7 +45,7 @@ export class AnalysisRuns {
     const rows=this.db.prepare(`SELECT * FROM analysis_runs WHERE purpose IN ('memory-extraction','session-segmentation') AND state IN ('failed','interrupted','cancelled')
       AND (? IS NULL OR started_at<? OR (started_at=? AND run_id<?)) ORDER BY started_at DESC,run_id DESC LIMIT ?`).all(at,at,at,id,count+1)
     const last=rows[Math.min(count,rows.length)-1]
-    return {total:this.db.prepare("SELECT COUNT(*) AS n FROM analysis_runs WHERE purpose IN ('memory-extraction','session-segmentation') AND state IN ('failed','interrupted','cancelled')").get().n,runs:rows.slice(0,count).map(row=>({model:row.model_json?JSON.parse(row.model_json):null,purpose:row.purpose,id:row.run_id,state:row.state,startedAt:row.started_at,finishedAt:row.finished_at,sessionId:row.session_id,parentSessionId:row.parent_session_id,logAvailable:row.log_available===1,inputCount:row.input_count,error:row.error})),nextCursor:rows.length>count?Buffer.from(JSON.stringify([last.started_at,last.run_id])).toString('base64url'):null}
+    return {total:this.db.prepare("SELECT COUNT(*) AS n FROM analysis_runs WHERE purpose IN ('memory-extraction','session-segmentation') AND state IN ('failed','interrupted','cancelled')").get().n,runs:rows.slice(0,count).map(row=>({model:row.model_json?JSON.parse(row.model_json):null,purpose:row.purpose,id:row.run_id,state:row.state,startedAt:row.started_at,finishedAt:row.finished_at,sessionId:row.session_id,parentSessionId:row.parent_session_id,logAvailable:row.log_available===1,inputCount:row.input_count,error:row.error,failure:row.state==='failed'&&row.result_json?JSON.parse(row.result_json).failure:null})),nextCursor:rows.length>count?Buffer.from(JSON.stringify([last.started_at,last.run_id])).toString('base64url'):null}
   }
 
   /**
@@ -56,6 +58,24 @@ export class AnalysisRuns {
     if (options.defaultLanguage) options = {...options,instructions:options.instructions+backgroundLanguage(options)}
     const signal = this.signal && options.signal ? AbortSignal.any([this.signal, options.signal]) : this.signal ?? options.signal
     signal?.throwIfAborted()
+    if (!options.retryTransient) return this.runOnce(options, signal, commit)
+    const deadline = performance.now() + options.budgetMs
+    try {
+      return await this.runOnce(options, signal, commit)
+    } catch (error) {
+      if (!(error instanceof AnalysisModelError) || !error.transient || signal?.aborted) throw error
+      const requested = error.retryAfterMs
+      const wait = Number.isFinite(requested) && requested > 0 ? Math.max(500, requested) : 500
+      if (wait >= deadline - performance.now()) throw error
+      await delay(wait, undefined, { signal })
+      signal?.throwIfAborted()
+      const budgetMs = Math.floor(deadline - performance.now())
+      if (budgetMs < 1) throw error
+      return this.runOnce({ ...options, budgetMs }, signal, commit)
+    }
+  }
+
+  async runOnce(options, signal, commit) {
     const id = randomUUID()
     this.db.prepare("INSERT INTO analysis_runs(run_id,purpose,state,started_at,input_count,model_json) VALUES(?,?,'running',?,?,?)")
       .run(id, options.purpose, this.at(), options.input.evidence?.length ?? options.input.messages?.length ?? 0, JSON.stringify(options.selection ?? null))
@@ -68,8 +88,10 @@ export class AnalysisRuns {
         .run(this.at(), JSON.stringify(summary), id)
       return result
     } catch (error) {
-      this.db.prepare('UPDATE analysis_runs SET state=?,finished_at=?,error=? WHERE run_id=?')
-        .run(signal?.aborted ? 'cancelled' : 'failed', this.at(), String(error?.message ?? error).slice(0, 1000), id)
+      const cancelled = signal?.aborted === true
+      const failure = cancelled ? null : analysisFailure(error)
+      this.db.prepare('UPDATE analysis_runs SET state=?,finished_at=?,error=?,result_json=? WHERE run_id=?')
+        .run(cancelled ? 'cancelled' : 'failed', this.at(), String(error?.message ?? error).slice(0, 1000), failure ? JSON.stringify({ failure }) : null, id)
       throw error
     }
   }

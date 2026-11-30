@@ -96,8 +96,8 @@ test('rejected sources mark the run failed and restart marks unfinished work int
 
 test('extraction selects its model policy and shutdown joins its direct run',async()=>{
   const f=fixture({memoryExtractionModelPolicy:'extraction',taskAssociationModelPolicy:'association',modelPolicies:{
-    extraction:{worker:'dsh_subagent',provider:'fixture',model:'extraction-model',effort:'off'},
-    association:{worker:'dsh_subagent',provider:'fixture',model:'association-model'},
+    extraction:{provider:'fixture',model:'extraction-model',effort:'off'},
+    association:{provider:'fixture',model:'association-model'},
   }})
   const deferred=Promise.withResolvers();const disposal=Promise.withResolvers()
   const native=nativeFixture({deferred,disposal})
@@ -176,6 +176,98 @@ test('manual extraction returns live status before the model completes and keeps
     await service.dispose()
     f.close()
   }
+})
+
+test('pausing lets the active extraction finish and retry starts a new pass while paused', async () => {
+  const f = fixture()
+  const activeOutput = Promise.withResolvers()
+  const retryOutput = Promise.withResolvers()
+  const native = nativeFixture({ deferred: activeOutput })
+  const service = new PersonalAgentService(f.config, { context: native.context })
+  const success = { stopReason: 'completed', output: [{ type: 'text', text: '{"entities":[],"memories":[],"relations":[]}' }] }
+  try {
+    await service.initialize()
+    const ingest = id => service.ledger.ingestSource({ sourceSystem: 'dsh', sourceKind: 'message', sourceUri: 'dsh://retry-extraction', sourceLocator: id, sourceIdentity: id, text: `Atlas keeps a durable record for ${id}.` })
+    const normal = ingest('normal')
+    const failed = ingest('failed')
+    const db = service.database.db
+    db.prepare("UPDATE memory_extraction_jobs SET state='error', attempts=?, last_error='Previous failure' WHERE evidence_id=?")
+      .run(f.config.memoryExtractionRetryLimit, failed.evidenceId)
+    const stateOf = source => db.prepare('SELECT state FROM memory_extraction_jobs WHERE evidence_id=?').get(source.evidenceId).state
+
+    const automatic = service.backgroundJobs.run('memory-extraction', () => service.memory.run())
+    await Promise.resolve()
+    service.updateRuntimeSettings({ memoryExtractionEnabled: false })
+    assert.equal(service.memoryExtractionView().running, true)
+    await assert.rejects(service.manageMemory({ action: 'retry-extraction' }), { code: 'MEMORY_EXTRACTION_RUNNING' })
+    assert.equal(stateOf(failed), 'error')
+    activeOutput.resolve(success)
+    await automatic
+    assert.equal(stateOf(normal), 'done')
+    assert.equal(stateOf(failed), 'error')
+
+    service.analysisRuns.context = nativeFixture({ deferred: retryOutput }).context
+    const result = await service.manageMemory({ action: 'retry-extraction' })
+    assert.equal(result.retried, 1)
+    assert.equal(result.running, true)
+    assert.equal(service.memoryExtractionView().enabled, false)
+    assert.equal(stateOf(failed), 'pending')
+    retryOutput.resolve(success)
+    await service.backgroundJobs.running.get('memory-extraction')
+    assert.equal(stateOf(failed), 'done')
+    assert.equal(service.memoryExtractionView().running, false)
+  } finally {
+    activeOutput.resolve(success)
+    retryOutput.resolve(success)
+    await service.dispose()
+    f.close()
+  }
+})
+
+test('extraction retries a recorded HTTP 503 once and publishes only the successful response', async () => {
+  const f = fixture()
+  const native = nativeFixture({ output: '{"entities":[],"memories":[],"relations":[]}' })
+  const originalStart = native.context.subagents.startActivation
+  let starts = 0, reads = 0, closes = 0, commits = 0
+  native.context.subagents.startActivation = async spec => {
+    if (++starts === 1) return { result: Promise.resolve({ stopReason: 'error', output: [] }), async dispose() {} }
+    return originalStart(spec)
+  }
+  native.context.sessionPersistence.open = async () => ({
+    async read() {
+      reads++
+      return { events: [{ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER', status: 503 } } } }] }
+    },
+    async close() { closes++ },
+  })
+  try {
+    const runs = new AnalysisRuns(f.database.db, native.context)
+    await runs.run({ ...options, retryTransient: true }, () => ({ commits: ++commits }))
+    assert.equal(starts, 2)
+    assert.equal(reads, 1)
+    assert.equal(closes, 1)
+    assert.equal(commits, 1)
+    assert.deepEqual(runs.failures().runs[0].failure, { kind: 'model', code: 'SERVER', status: 503 })
+  } finally { f.close() }
+})
+
+test('model authentication failures and rejected output do not enter the transient retry', async () => {
+  const f = fixture()
+  try {
+    const native = nativeFixture({ stopReason: 'error' })
+    native.context.sessionPersistence.open = async () => ({
+      async read() { return { events: [{ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH', status: 401 } } } }] } },
+      async close() {},
+    })
+    const runs = new AnalysisRuns(f.database.db, native.context)
+    await assert.rejects(runs.run({ ...options, retryTransient: true }), { code: 'AUTH', status: 401 })
+    assert.equal(native.calls.filter(([name]) => name === 'child').length, 1)
+    const invalid = nativeFixture({ output: 'invalid JSON' })
+    runs.context = invalid.context
+    await assert.rejects(runs.run({ ...options, retryTransient: true }), { reason: 'invalid-json' })
+    assert.equal(invalid.calls.filter(([name]) => name === 'child').length, 1)
+    assert.ok(runs.failures().runs.some(run => run.failure?.kind === 'output' && run.failure.code === 'invalid-json'))
+  } finally { f.close() }
 })
 
 test('analysis states the output budget in its recorded prompt and reports oversized results explicitly', async () => {

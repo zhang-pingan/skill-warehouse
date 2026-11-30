@@ -141,7 +141,7 @@ test('operator HTTP route requires an independent bearer token', async () => {
   }
   try {
     apply(ctx, { dataDir: path.join(root, 'data'), codexHome: path.join(root, 'codex'), operatorToken: '0123456789abcdef0123456789abcdef' })
-    assert.deepEqual([...routes.keys()].sort(), ['/api/personal-agent/assets/starmap_bg.mp4', '/api/personal-agent/dashboard', '/api/personal-agent/memory', '/api/personal-agent/memory/extraction', '/api/personal-agent/memory/initialization', '/api/personal-agent/memory/item', '/api/personal-agent/operate', '/api/personal-agent/session', '/api/personal-agent/session/reset', '/api/personal-agent/settings', '/api/personal-agent/settings/codex', '/api/personal-agent/settings/codex-history', '/api/personal-agent/task', '/api/personal-agent/wechat'])
+    assert.deepEqual([...routes.keys()].sort(), ['/api/personal-agent/assets/starmap_bg.mp4', '/api/personal-agent/background-status', '/api/personal-agent/dashboard', '/api/personal-agent/memory', '/api/personal-agent/memory/extraction', '/api/personal-agent/memory/initialization', '/api/personal-agent/memory/item', '/api/personal-agent/operate', '/api/personal-agent/session', '/api/personal-agent/session/reset', '/api/personal-agent/settings', '/api/personal-agent/settings/codex', '/api/personal-agent/settings/codex-history', '/api/personal-agent/settings/model-efforts', '/api/personal-agent/task', '/api/personal-agent/wechat'])
     const denied = await invoke(null)
     assert.equal(denied.statusCode, 403)
     assert.equal(JSON.parse(denied.body).code, 'OPERATOR_AUTH_REQUIRED')
@@ -295,11 +295,12 @@ test('settings updates persist preferences and replace background timers after s
     commands: { register: () => async () => {} },
     sessionPersistence: {},
     agentPresets: { async list() { return [{ id: 'standard', name: '标准模式', description: '处理常见任务。' }] } },
+    llm: { async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } } } },
     timer: { interval(callback, ms) { const id = ++intervalId; intervals.set(id, { callback, ms }); return () => intervals.delete(id) } },
     logger: { warn() {}, error(error) { throw error } },
   }
-  const invoke = async (method, body, routePath = '/api/personal-agent/settings') => {
-    const request = { method, url: routePath, headers: {}, async *[Symbol.asyncIterator]() { if (body) yield Buffer.from(JSON.stringify(body)) } }
+  const invoke = async (method, body, routePath = '/api/personal-agent/settings', query = '') => {
+    const request = { method, url: routePath + query, headers: {}, async *[Symbol.asyncIterator]() { if (body) yield Buffer.from(JSON.stringify(body)) } }
     const response = { setHeader() {}, end(value = '') { this.body = value } }
     await routes.get(routePath)(request, response)
     return { status: response.statusCode, body: JSON.parse(response.body) }
@@ -311,6 +312,26 @@ test('settings updates persist preferences and replace background timers after s
     assert.equal(initial.body.settings.importIntervalMs, 15 * 60_000)
     assert.equal(initial.body.settings.codexWorkerEnabled, false)
     assert.deepEqual(initial.body.presets, [{ id: 'standard', name: '标准模式', description: '处理常见任务。' }])
+    assert.equal(Object.hasOwn(initial.body, 'jobs'), false)
+    const background = '/api/personal-agent/background-status'
+    const summary = await invoke('GET', null, background)
+    assert.ok(summary.body.jobs.some(job => job.name === 'memory-extraction'))
+    assert.equal(summary.body.extraction.hasPending, false)
+    assert.equal(summary.body.extraction.hasErrors, false)
+    assert.equal(Object.hasOwn(summary.body.extraction, 'counts'), false)
+    assert.equal(Object.hasOwn(summary.body, 'inbox'), false)
+    assert.equal(Object.hasOwn(summary.body.extraction, 'runs'), false)
+    const details = await invoke('GET', null, background, '?details=true')
+    assert.deepEqual(details.body.extraction.runs, [])
+    assert.ok(Array.isArray(details.body.inbox.counts))
+    assert.deepEqual(await invoke('GET', null, '/api/personal-agent/settings/model-efforts', '?provider=fixture&model=example'), { status: 200, body: ['off', 'high'] })
+    const policy = { provider: 'fixture', model: 'example', effort: 'none' }
+    const rejected = await invoke('PUT', { modelPolicies: { analysis: policy }, memoryExtractionModelPolicy: 'analysis' })
+    assert.equal(rejected.status, 400)
+    assert.equal(rejected.body.code, 'POLICY_MODEL_EFFORT_UNAVAILABLE')
+    assert.deepEqual((await invoke('GET')).body.settings.modelPolicies, {})
+    const applied = await invoke('PUT', { modelPolicies: { analysis: { ...policy, effort: 'off' } }, memoryExtractionModelPolicy: 'analysis' })
+    assert.equal(applied.body.settings.modelPolicies.analysis.effort, 'off')
     const codexEnabled = await invoke('POST', { enabled: true }, '/api/personal-agent/settings/codex')
     assert.equal(codexEnabled.status, 200)
     assert.equal(codexEnabled.body.settings.codexWorkerEnabled, true)
@@ -470,9 +491,13 @@ test('startup and periodic history imports record extraction failures under thei
   const initialize = PersonalAgentService.prototype.initialize
   t.mock.method(PersonalAgentService.prototype, 'initialize', async function () {
     service = this
-    return initialize.call(this)
+    const health = await initialize.call(this)
+    t.mock.method(this.dshImporter, 'importFromPersistence', async () => {
+      imports += 1
+      return { imported: 1 }
+    })
+    return health
   })
-  t.mock.method(PersonalAgentService.prototype, 'importHistory', async () => { imports += 1; return { imported: true } })
   t.mock.method(MemorySystem.prototype, 'run', () => {
     const run = runs[extractions++]
     run.entered.resolve()

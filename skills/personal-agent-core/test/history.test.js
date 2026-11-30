@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync,writeFileSync,appendFileSync } from 'node:fs'
+import { mkdirSync,writeFileSync,appendFileSync,realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fixture } from './helpers.js'
 import { DshHistoryImporter } from '../lib/dsh-history.js'
@@ -68,6 +68,31 @@ test('Codex partial file budgets cannot publish a complete session snapshot',asy
   for(let i=0;i<20;i++){if((await importer.run()).rollouts.complete)break}
   assert.equal(staged(f).length,30);assert.equal(f.database.db.prepare('SELECT scan_complete FROM history_sessions').get().scan_complete,1)
  }finally{f.close()}
+})
+test('Codex imports structured subagent and unknown source metadata through the rollout cursor', async () => {
+  const f = fixture()
+  try {
+    const files = [
+      ['child', { subagent: { thread_spawn: { parent_thread_id: 'parent' } } }, 'subagent'],
+      ['other', { later_variant: {} }, 'rollout'],
+      ['interactive', 'cli', 'cli'],
+    ].map(([id, source, kind]) => ({
+      id, kind, file: rollout(f, [{ ...meta, payload: { ...meta.payload, id, source } }, codexUser(id)], id),
+    }))
+    const importer = new CodexHistoryImporter(f.ledger, f.config)
+    const { rollouts } = await importer.run()
+    assert.equal(rollouts.complete, true)
+    assert.deepEqual(rollouts.warnings, [])
+    assert.equal(rollouts.evidenceImported, 3)
+    for (const { id, kind, file } of files) {
+      const row = f.database.db.prepare("SELECT source_kind FROM session_refs WHERE system='codex' AND external_id=?").get(id)
+      assert.equal(row.source_kind, kind)
+      const cursor = f.database.db.prepare("SELECT cursor_json FROM import_cursors WHERE source_uri=? AND importer_id='codex-rollout'").get(realpathSync(file))
+      assert.ok(JSON.parse(cursor.cursor_json).offset > 0)
+    }
+    assert.equal((await importer.run()).rollouts.evidenceImported, 0)
+    assert.equal(staged(f).length, 3)
+  } finally { f.close() }
 })
 test('Codex rollout cancellation leaves its durable cursor behind uncommitted input and safely repeats staged records',async()=>{
  const f=fixture();try{

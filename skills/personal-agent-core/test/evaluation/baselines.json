@@ -1,70 +1,50 @@
 {
   "current": {
-    "id": "R-009",
-    "directory": "results/r-009-match-previews",
+    "id": "R-013",
+    "directory": "results/r-013-topic-fallback",
     "snapshot": "applied-source.tar.gz",
-    "sourceSha256": "96069223044879f37513580340c450f8ea6a713c6643b2c9f67e05c5854fa5f5",
-    "desktopStatus": "Desktop Host verified after startup.",
+    "sourceSha256": "bad70b6ea6970cc11276559946c28761cf4cbae335cf672a4c21d5358b36470a",
+    "desktopStatus": "Desktop Host loaded the linked plugin and opened the Memory System.",
     "desktopEvidence": "desktop-load.json",
     "role": "Default comparison for subsequent retrieval experiments",
     "control": {
-      "sourceSha256": "fc851a1546e9c8f4b2c5401aec0c5cda7885952cb0262b20a45017e2e7c1b78e",
-      "snapshot": "control-source.tar.gz"
+      "sourceSha256": "38eee7e6a48f1edf3187b535a005b322d1540600f1042c37e4c055870aa76683",
+      "snapshot": "../r-012-source-backed-aliases/applied-source.tar.gz"
     },
     "measurements": {
-      "previewReplay": {
-        "cases": "cases.json",
-        "fixture": "fixture.mjs",
+      "topicRecall": {
         "runner": "replay.mjs",
-        "candidate": "candidate-replay.json",
         "applied": "applied-replay.json",
-        "corpusEquivalence": "corpus-equivalence.json",
-        "exactEvidenceRegression": "r-006-regression.json",
-        "historicalMemoryRegression": "r-007-regression.json",
-        "projectSearchRegression": "r-008-regression.json"
+        "checks": "applied-check.log"
       },
-      "mainSessionDiagnostics": {
-        "runner": "native.mjs",
-        "probePatch": "native-fixture.patch",
-        "comparison": "main-summary.json",
-        "controlResults": "main-control/results.jsonl",
-        "candidateResults": "main-candidate/results.jsonl"
-      },
-      "queryScaleSample": "scale-summary.json"
+      "corpusRegression": "corpus-guard.json",
+      "strictEquivalence": "equivalence.json",
+      "threadEquivalence": "thread-equivalence.json",
+      "aliasesRegression": "alias-guard.json",
+      "queryScale": "measurement.json",
+      "isolatedHarness": "profiles.jsonl"
     },
     "artifactHashes": {
-      "applied-source.tar.gz": "c89771d3c4df588a1dfee9243589ebd7c0a7b72a696251f5409928eb4985de41",
-      "control-source.tar.gz": "ae6364b25c6a0eef203d96cb4f658b3e242ba781bbd670ca3d0bad53d9f81a05",
-      "control-source.json": "b17d425ed7e6d29932871cc2002819c1651dc76ed3df0ba2ed394ca812bd25ed",
-      "applied-check.log": "f602abd18fefd9dde6af1d5b8859122307b08c15d3d5162f50d0288472cb3c3e",
-      "desktop-load.json": "763e953fe5e2b149135c086e8677dfbcc3bee8d32fa3758a04588acf5416ffd7",
-      "decision.json": "44dc0dbeb71bd1e2d991f8c555fb5452c55802cc54cb80d8ca58a1d44676bef6",
-      "cases.json": "b9f310da57232ef35bfb054e09a6b0729dc4cf558fd1716d6dee116d1b522b55",
-      "fixture.mjs": "18da4145b59e58ba3c2af3d6339173594e0d164bd195bc72f3370e22d2a2c8ad",
-      "replay.mjs": "cb34f9d45159aec2a800090d08dfc86719014be11bf5c27150b970b1aed5da94",
-      "first-preview-replay.json": "5836749a79f977d2eecd93a97cd14e3f162870cfc01a437a9e368ec1df882238",
-      "candidate-replay.json": "7ff716f5e0596feafc32a9d3b9484e86ceebf8f17cf6899dda63120abaf7c03a",
-      "applied-replay.json": "218f8965e55b491c23d8beb00f5d599ec74a82efd7e7ac1c38cbd218e76f3571",
-      "corpus-equivalence.json": "fe503cdf970ce5b713294608eb0d705598e5eb3faa868c193210a52334319b81",
-      "r-006-regression.json": "59793ab69ea29636a119f777a6814444cfcd580c6933a79451942ef24edcb65c",
-      "r-007-regression.json": "f596e55c2a5878b7181e8bfb5aa15988b28705e354e2a14624b73202e423240c",
-      "r-008-regression.json": "451d04103dee4646a070bb05992177789202d65fa10361b5824678a19c287576",
-      "native.mjs": "ee2f1bc257ce3e1a69eab23022ebb0092f77dd7b401518b9aa50ca7e41ae034a",
-      "native-fixture.patch": "03c0d441b039a03906a2223e1ef3d4fb0dae3536a184f80d0390ed5b024186b7",
-      "compare-native.mjs": "841d2cfc7c577cdec4ba7ab4c9321c72bcff9ae2b26cf38c13fb31ae94b9cd59",
-      "main-summary.json": "49a8559c73eee2c673c127d1999942b1ed5d0d38b3ba0698b661843f66ea722c",
-      "scale-summary.json": "a50521967ad30aa15870c4beed25eecfc595d2e8955ee0349932162ef90fb008",
-      "scale-control.jsonl": "b7a5775a92a1f7228ec6da144c54ba220d98e55091eec3e0f02a6035bbb4d59e",
-      "scale-candidate.jsonl": "d20dbc8e80a5f0e019c858c6081a8a29c92d6a3c86ab293e0c60656853d3bb33",
-      "scale-repeat-control.jsonl": "00908cfdd20c277bdb63f45b949de57559a6caed4c8141b3096e643ff4271d51",
-      "scale-repeat-candidate.jsonl": "09dc885a0c4372cdd61a6d738d797272e630898b14de0c7f316c2f90d89ca3c7",
-      "scale-build.jsonl": "495829f461c4ce3f434b61499dc88d40595f8a875781353405c0ab646cf7d6b6",
-      "main-control/run.json": "3a6a772eac8b8704da9f8280fa329582f6193a38bd9671386fc7e57406ff4ee0",
-      "main-control/results.jsonl": "2942e638648f105f9a74c9e8f3de29f3642feccf46d1e543b9e3059df3c478de",
-      "main-candidate/run.json": "a3725f6a02fffa84e0c0755a1e7b652f038c95151f63cefd64d590a976b6a956",
-      "main-candidate/results.jsonl": "0a4f652548f4ad8f08473bbbae3151015e9287c0e242a199576ddeb0e106110c"
+      "applied-source.tar.gz": "9a5d1c2c530e81c2c990a76d58358db4e1a517ba874305702db469e584313940",
+      "applied-source.json": "9728140f1eef6a0c6940f4477b3070fce577f41c698a935d0b70ee3591f8c08b",
+      "replay.mjs": "c604d43ff35ad2e7676528b98ea8c299b4a3c0d5f5b712806d75e09cb6d80d54",
+      "replay.json": "3d5452726e755db3d4c338cf83b4d6e3b7089cfdae6bb5e0e22bc9a4e3dc511d",
+      "applied-replay.json": "3d5452726e755db3d4c338cf83b4d6e3b7089cfdae6bb5e0e22bc9a4e3dc511d",
+      "measure.mjs": "ca19338e576090717500144a3afce34dc511117ac7bd136e8afa3561a3abdf73",
+      "measurement.json": "d705052b487cb880577a35f4ae01e592d5033bbfba3eaf8dc181645baea5210f",
+      "profiles.jsonl": "cd6c2b70e2a9cbb5c0208b373c3955db0e9c581d710040c6243b19a99457d23d",
+      "candidate.patch": "9cf414a804f95b4e4815f24596f57fc380b9a2a5b23c96cce115bac1161ca6c1",
+      "applied-check.log": "94c4203c01545e5f5a149a248acd56bbafc0175e347747d44eb3ec1786f397b0",
+      "corpus-guard.mjs": "115281dfac52fb1d8fea52c04551c25e88187f5272c643a42588e3a9bad6421b",
+      "corpus-guard.json": "16fcd0d030a45f66423f97cc767b53e51b44b46f75d2b1199f5f71e06571eeec",
+      "equivalence.json": "85f447938425802d8e64ea1b8918ca5087a33fb86c7a1b93e1f9848bf25d7d27",
+      "thread-equivalence.json": "894d78b3ee81e55b33597af0126f44c9983a45af8d36d1473ee4648d7efe9afe",
+      "alias-guard.json": "e4d2128c28d579378dd3006c4a74c314ffe691967db75bd6970422cbf0a16898",
+      "desktop-load.json": "7501d57df0c0565fff19a2f3dfc583acc539edaa5b0c2d6fd0b6599cd562dfbc",
+      "decision.json": "77f15d4ceaae7e06821e91b42fb79722f8bdf5483d211a940cd36cb8b834e94c"
     },
     "retestOnCurrentSourceWhenRelevant": [
+      "model answer and citation quality",
       "full autonomous execution",
       "lifecycle",
       "general large-data and startup performance"

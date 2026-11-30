@@ -7,7 +7,13 @@ export class BackgroundJobs {
     this.clock = clock
     this.running = new Map()
     for (const state of this.list()) {
-      if (state.running) state.lastError = 'Host stopped before this run settled; inspect backlog and retry'
+      if (state.running) {
+        const interruptedAt = new Date(this.clock()).toISOString()
+        state.lastError = 'Host stopped before this run settled; inspect backlog and retry'
+        state.lastFailure = null
+        state.lastFinishedAt = interruptedAt
+        state.lastFailedAt = interruptedAt
+      }
       this.save({ ...state, running: false, nextRunAt: null })
     }
   }
@@ -20,13 +26,13 @@ export class BackgroundJobs {
     this.save({ ...this.state(name), name, enabled, intervalMs, nextRunAt: enabled ? new Date(this.clock() + intervalMs).toISOString() : null })
   }
 
-  tick(name, operation) {
+  /** Advance the next run time when an interval fires. */
+  advanceSchedule(name) {
     const state = this.state(name)
     this.save({ ...state, nextRunAt: state.enabled ? new Date(this.clock() + state.intervalMs).toISOString() : null })
-    return this.run(name, operation)
   }
 
-  run(name, operation) {
+  run(name, operation, { signal } = {}) {
     if (this.running.has(name)) return this.running.get(name)
     const start = this.clock()
     const state = this.state(name)
@@ -40,12 +46,24 @@ export class BackgroundJobs {
           else if (item && typeof item === 'object' && !Array.isArray(item)) collect(item)
         }
       }
-      collect(result)
-      const failure = result?.lastError ?? (warnings.length ? JSON.stringify(warnings).slice(0,1000) : null)
-      this.save({ ...this.state(name), running: false, lastFinishedAt: new Date(this.clock()).toISOString(), ...(failure ? { lastFailedAt: new Date(this.clock()).toISOString(), lastError: failure } : { lastSuccessfulAt: new Date(this.clock()).toISOString(), lastError: null }) })
+      if (name !== 'memory-extraction') collect(result)
+      if (result?.skipped && name === 'memory-extraction') {
+        this.save({ ...this.state(name), running: false })
+        return result
+      }
+      const error = result?.lastError ?? (warnings.length ? JSON.stringify(warnings).slice(0, 1000) : null)
+      const finishedAt = new Date(this.clock()).toISOString()
+      this.save({ ...this.state(name), running: false, lastFinishedAt: finishedAt,
+        lastError: error, lastFailure: error ? result?.failure ?? null : null,
+        ...(error ? { lastFailedAt: finishedAt } : { lastSuccessfulAt: finishedAt }) })
       return result
     }, error => {
-      this.save({ ...this.state(name), running: false, lastFinishedAt: new Date(this.clock()).toISOString(), lastFailedAt: new Date(this.clock()).toISOString(), lastError: String(error?.message ?? error).slice(0, 1000) })
+      const finishedAt = new Date(this.clock()).toISOString()
+      const cancelled = signal?.aborted && (error === signal.reason || error?.name === 'AbortError')
+      this.save({ ...this.state(name), running: false, lastFinishedAt: finishedAt, lastFailure: null,
+        ...(cancelled
+          ? { lastCancelledAt: finishedAt, lastError: null }
+          : { lastFailedAt: finishedAt, lastError: String(error?.message ?? error).slice(0, 1000) }) })
       throw error
     }).finally(() => this.running.delete(name))
     this.running.set(name, pending)

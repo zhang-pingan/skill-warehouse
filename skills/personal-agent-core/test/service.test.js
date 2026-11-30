@@ -225,12 +225,17 @@ test('a shared history request still imports DSH after an in-flight Codex-only i
   const codex = t.mock.method(f.service.codexImporter, 'run', async () => {
     entered.resolve()
     await release.promise
-    return {}
+    return { rollouts: { evidenceImported: 3 } }
   })
   const dsh = t.mock.method(f.service.dshImporter, 'importFromPersistence', async () => ({ imported: 1 }))
   try {
+    f.service.backgroundJobs.configure('history', true, 60_000)
+    const scheduled = f.service.backgroundJobs.state('history').nextRunAt
+    f.service.backgroundJobs.save({ name: 'codex-history', lastStartedAt: '2025-01-01T00:00:00.000Z', lastError: 'Previous Codex import failed' })
+    assert.equal(f.service.backgroundStatusView().jobs.find(job => job.name === 'history').lastError, 'Previous Codex import failed')
     const immediate = f.service.importHistory({ codexOnly: true })
     await entered.promise
+    assert.equal(f.service.backgroundStatusView().jobs.find(job => job.name === 'history').running, true)
     const shared = f.service.importHistory()
     assert.equal(dsh.mock.callCount(), 0)
     release.resolve()
@@ -239,10 +244,49 @@ test('a shared history request still imports DSH after an in-flight Codex-only i
     assert.equal(both.dsh.imported, 1)
     assert.equal(dsh.mock.callCount(), 1)
     assert.equal(codex.mock.callCount(), 2)
+    const status = f.service.backgroundStatusView({ details: true })
+    const historyJobs = status.jobs.filter(job => job.name === 'history' || job.name === 'codex-history')
+    assert.equal(historyJobs.length, 1)
+    assert.equal(historyJobs[0].nextRunAt, scheduled)
+    assert.equal(historyJobs[0].lastError, null)
+    assert.ok(historyJobs[0].lastSuccessfulAt)
+    assert.equal(status.history.dsh.imported, 1)
+    assert.equal(status.history.codex.rollouts.evidenceImported, 3)
   } finally {
     release.resolve()
     await f.close()
   }
+})
+
+test('the background badge reads pending work and errors without loading panel details', async t => {
+  const f = await serviceFixture()
+  try {
+    const { service } = f
+    const coverage = t.mock.method(service.ledger.history, 'coverage')
+    const inboxDetails = t.mock.method(service, 'inboxRetryStatus')
+    const failures = t.mock.method(service.analysisRuns, 'failures')
+    const db = service.database.db
+    const { inboxId } = service.ledger.recordInbox({
+      adapterInstanceId: 'fixture', connectionEpoch: 1, method: 'turn/completed', payload: {}, dedupeKey: 'summary',
+    })
+    db.prepare('UPDATE inbox SET retry_attempts=? WHERE inbox_id=?').run(service.config.inboxRetryLimit, inboxId)
+    service.ledger.ingestSource({ sourceSystem: 'dsh', sourceKind: 'message', sourceUri: 'dsh://summary', sourceLocator: 'seq:1', sourceIdentity: 'one', text: 'Atlas uses SQLite.' })
+    db.prepare("UPDATE memory_extraction_jobs SET last_error='May retry' WHERE state='pending'").run()
+    const summary = service.backgroundStatusView()
+    assert.equal(summary.inboxIssues, true)
+    assert.equal(summary.extraction.hasPending, true)
+    assert.equal(summary.extraction.hasErrors, true)
+    assert.equal(coverage.mock.callCount(), 0)
+    assert.equal(inboxDetails.mock.callCount(), 0)
+    assert.equal(failures.mock.callCount(), 0)
+    const panel = service.backgroundStatusView({ details: true })
+    assert.equal(panel.inboxIssues, true)
+    assert.equal(panel.extraction.counts.find(row => row.state === 'pending').count, 1)
+    assert.equal(panel.extraction.errors[0].last_error, 'May retry')
+    assert.equal(coverage.mock.callCount(), 1)
+    assert.equal(inboxDetails.mock.callCount(), 1)
+    assert.equal(failures.mock.callCount(), 1)
+  } finally { await f.close() }
 })
 
 test('pausing Codex history waits for active scans and leaves execution enabled', async () => {
@@ -1233,6 +1277,33 @@ test('pending memory extraction failures remain visible before the retry limit i
     assert.ok(result.errors.some(row => row.state === 'pending' && row.attempts === 1))
     assert.ok(f.service.backgroundJobs.state('memory-extraction').lastError)
     assert.equal(f.service.backgroundJobs.state('memory-extraction').lastSuccessfulAt, undefined)
+  } finally { await f.close() }
+})
+
+test('the extraction status records cancellation separately from errors in the queue', async () => {
+  const f = await serviceFixture()
+  try {
+    const service = f.service
+    const job = () => service.backgroundJobs.state('memory-extraction')
+    await service.recordMemoryExtraction(async () => ({ failed: true, lastError: 'Previous failure' }))
+    const previousFailure = job().lastFailedAt
+    await service.recordMemoryExtraction(async () => ({ errors: [{ last_error: 'Previous failure' }] }))
+    assert.ok(job().lastSuccessfulAt)
+    assert.equal(job().lastError, null)
+
+    const started = Promise.withResolvers()
+    const running = service.recordMemoryExtraction(async () => {
+      started.resolve()
+      const signal = service.historyLifetime.signal
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    })
+    const cancelled = assert.rejects(running, { name: 'AbortError' })
+    await started.promise
+    service.cancelHistory()
+    await cancelled
+    assert.equal(job().lastCancelledAt, job().lastFinishedAt)
+    assert.equal(job().lastFailedAt, previousFailure)
+    assert.equal(job().lastError, null)
   } finally { await f.close() }
 })
 

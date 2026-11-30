@@ -246,7 +246,9 @@ export class CodexHistoryImporter {
             const meta = record.payload ?? {}
             const externalId = meta.id ?? meta.session_id
             if (!externalId) continue
-            session = this.ledger.upsertSession({ system: 'codex', externalId, rootExternalId: meta.root_session_id ?? null, sourceKind: meta.source ?? 'rollout', cwd: meta.cwd ?? null, workspaceRoots: meta.runtime_workspace_roots ?? [], durability: 'durable', observedAt: record.timestamp, firstSeenAt: meta.timestamp ?? record.timestamp, lastSeenAt: record.timestamp })
+            const source = meta.source
+            const sourceKind = typeof source === 'string' && source.trim() ? source : source && Object.hasOwn(source, 'subagent') ? 'subagent' : 'rollout'
+            session = this.ledger.upsertSession({ system: 'codex', externalId, rootExternalId: meta.root_session_id ?? null, sourceKind, cwd: meta.cwd ?? null, workspaceRoots: meta.runtime_workspace_roots ?? [], durability: 'durable', observedAt: record.timestamp, firstSeenAt: meta.timestamp ?? record.timestamp, lastSeenAt: record.timestamp })
             continue
           }
           const item = normalizedItem(record)

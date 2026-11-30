@@ -3,6 +3,7 @@ import { WECHAT_DEFAULTS, validateWechatSetting } from './wechat-config.js'
 import { WORKER_PRIORITIES } from './worker-policy.js'
 
 const analysisPolicyKeys = ['memoryExtractionModelPolicy', 'taskAssociationModelPolicy']
+export const MAX_TOOL_RESULT_LIMIT = 200
 
 /** Expand legacy shared settings once, giving explicit per-feature values precedence. */
 export function migrateSharedAnalysisSettings(input) {
@@ -42,6 +43,8 @@ export const RUNTIME_SETTING_KEYS = Object.freeze([
   'semanticRoutingEnabled',
   'memoryExtractionEnabled',
   'memorySearchIncludeCandidates',
+  'memorySearchDefaultLimit',
+  'memorySearchMaxLimit',
   'memoryExtractionIntervalMs',
   'memoryExtractionBatchSize',
   'memoryExtractionRetryLimit',
@@ -83,6 +86,7 @@ export const RUNTIME_SETTING_KEYS = Object.freeze([
 
 const ranges = Object.freeze({
   routeCandidateLimit: [1, 200],
+  memorySearchDefaultLimit: [1, MAX_TOOL_RESULT_LIMIT], memorySearchMaxLimit: [1, MAX_TOOL_RESULT_LIMIT],
   hotHistoryDays: [1, 36500], archiveCapacityBytes: [1048576, 1099511627776],
   leaseTtlMs: [1000, 3600000], workerHeartbeatMs: [100, 1800000],
   memoryExtractionIntervalMs: [1000, 604800000], memoryExtractionBatchSize: [1, 200], memoryExtractionRetryLimit: [1, 20], memoryExtractionBudgetMs: [1, 3600000],
@@ -133,6 +137,8 @@ export function defaultRuntimeSettings(config) {
     semanticRoutingEnabled: config.semanticRoutingEnabled,
     memoryExtractionEnabled: config.memoryExtractionEnabled,
     memorySearchIncludeCandidates: config.memorySearchIncludeCandidates,
+    memorySearchDefaultLimit: config.memorySearchDefaultLimit,
+    memorySearchMaxLimit: config.memorySearchMaxLimit,
     memoryExtractionIntervalMs: config.memoryExtractionIntervalMs,
     memoryExtractionBatchSize: config.memoryExtractionBatchSize,
     memoryExtractionRetryLimit: config.memoryExtractionRetryLimit,
@@ -220,12 +226,23 @@ export function resolveRuntimeSettings(input, base) {
     }
     if (key === 'modelPolicies') {
       if (!value[key] || typeof value[key] !== 'object' || Array.isArray(value[key])) throw new TypeError('modelPolicies must be an object')
-      for (const policy of Object.values(value[key])) {
-        if (!policy || !['codex','dsh_subagent'].includes(policy.worker) || typeof policy.model !== 'string' || !policy.model) throw new TypeError('Invalid model policy')
+      const names = new Set()
+      value[key] = Object.fromEntries(Object.entries(value[key]).map(([name, policy]) => {
+        const normalizedName = name.trim()
+        if (!normalizedName) throw new TypeError('Model policy name must be nonempty')
+        if (names.has(normalizedName)) throw new TypeError(`Duplicate model policy name: "${normalizedName}"`)
+        names.add(normalizedName)
+        if (!policy || typeof policy.model !== 'string' || !policy.model.trim()) throw new TypeError('Invalid model policy')
         if (policy.effort !== undefined && (typeof policy.effort !== 'string' || !policy.effort.trim())) throw new TypeError('Model policy effort must be a nonempty string')
-        if (policy.worker === 'dsh_subagent' && (typeof policy.provider !== 'string' || !policy.provider.trim())) throw new TypeError('DSH model policy requires provider')
+        if (policy.provider != null && typeof policy.provider !== 'string') throw new TypeError('Model policy provider must be a string')
         if (Object.hasOwn(policy, 'agentPreset')) throw new TypeError('Model policies do not select presets')
-      }
+        const provider = policy.provider?.trim()
+        return [normalizedName, {
+          model: policy.model.trim(),
+          ...(provider ? { provider } : {}),
+          ...(policy.effort ? { effort: policy.effort.trim() } : {}),
+        }]
+      }))
       continue
     }
     if (key === 'dshWorkerPresets') {
@@ -250,11 +267,18 @@ export function resolveRuntimeSettings(input, base) {
   if (selected.worker === 'codex' && !value.codexWorkerEnabled) throw new TypeError('Codex must be enabled before selecting its default priority')
   if (selected.agentPreset && !value.dshWorkerPresets.includes(selected.agentPreset)) throw new TypeError('Default worker preset must be included in dshWorkerPresets')
   if (value.workerHeartbeatMs * 2 >= value.leaseTtlMs) throw new TypeError('workerHeartbeatMs must be less than half of leaseTtlMs')
+  if (value.memorySearchDefaultLimit > value.memorySearchMaxLimit) throw new TypeError('memorySearchDefaultLimit must not exceed memorySearchMaxLimit')
   for (const key of analysisPolicyKeys) {
-    if (value[key] && value.modelPolicies[value[key]]?.worker !== 'dsh_subagent') throw new TypeError(`${key} requires a configured DSH model policy`)
+    const name = value[key] = value[key]?.trim() || null
+    if (name && (!Object.hasOwn(value.modelPolicies, name) || !value.modelPolicies[name].provider)) {
+      throw new TypeError(`${key} requires a configured model policy with a provider ID`)
+    }
   }
+  value.workerModelPolicies = Object.fromEntries(Object.entries(value.workerModelPolicies).map(([priority, name]) => [priority, name.trim()]))
   for (const [priority, name] of Object.entries(value.workerModelPolicies)) {
-    if (name && value.modelPolicies[name]?.worker !== WORKER_PRIORITIES[priority].worker) throw new TypeError('Worker model policy is missing or incompatible')
+    if (name && (!Object.hasOwn(value.modelPolicies, name) || (priority !== 'codex' && !value.modelPolicies[name].provider))) {
+      throw new TypeError(`Worker model policy is missing or incompatible: ${priority}`)
+    }
   }
   return Object.freeze(value)
 }

@@ -64,9 +64,12 @@ export function retrievalInfo(query, matched, filters = {}, match = null) {
   }
 }
 
+/** Normalize searchable text without changing the source or citation. */
+export const normalizeSearchText = value => String(value ?? '').normalize('NFKC').toLocaleLowerCase()
+
 /** Return normalized terms present in one eligible text fragment. */
 export function matchedSearchTerms(text, terms) {
-  const value = String(text ?? '').normalize('NFKC').toLocaleLowerCase()
+  const value = normalizeSearchText(text)
   const words = new Set(value.match(wordPattern) ?? [])
   return terms.filter(term => {
     const normalized = term.toLocaleLowerCase()
@@ -90,6 +93,34 @@ export function compileSearchTermGroups(groups) {
     let words
     return compiled.some(group => group.length && group.every(term => value.includes(term.word))
       && group.every(term => term.substring || (words ??= new Set(value.match(wordPattern) ?? [])).has(term.word)))
+  }
+}
+
+const historyTopicNoise = new Set(['a', 'an', 'and', 'from', 'in', 'last', 'note', 'notes', 'of', 'on', 'our', 'the', 'to', 'with'])
+const cjkRequestPhrases = /请帮我|帮我|请问|查一下|查下|找下|找一下|看一下|看看|查找|查询|搜索|检索|的历史|的记录|有哪些|是什么/u
+
+/** Compile a topic matcher for natural-language queries with multiple lexical cues. */
+export function compileHistoryTopicMatch(query, strictTerms) {
+  const text = normalizeSearchText(query)
+  // Preserve exact lookup for standalone labels and concise explicit keywords.
+  const isRequest = cjkRequestPhrases.test(text) || strictTerms.some(term => queryNoise.has(term.toLocaleLowerCase()))
+  if (!isRequest) return null
+  const terms = topicSearchTerms(text).filter(term => !historyTopicNoise.has(term))
+  const minimum = topicMatchThreshold(terms)
+  const subwords = new Set(terms.filter(term => substringTerm.test(term)))
+  if (minimum === null) return null
+  return {
+    minimum,
+    match(text) {
+      const value = normalizeSearchText(text)
+      let possible = 0
+      for (const term of terms) if (value.includes(term)) possible++
+      if (possible < minimum) return null
+      let words
+      const matched = terms.filter(term => subwords.has(term) ? value.includes(term)
+        : value.includes(term) && (words ??= new Set(value.match(wordPattern) ?? [])).has(term))
+      return matched.length >= minimum ? matched : null
+    },
   }
 }
 

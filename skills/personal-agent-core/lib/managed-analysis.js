@@ -4,7 +4,48 @@ import { analysisLabels } from './analysis-labels.js'
 /** Rejected model text that an analysis owner may retry within its output-repair budget. */
 export class AnalysisOutputError extends Error {
   /** @param reason - Output failure kind. @param message - Diagnostic for the recorded run and retry input. */
-  constructor(reason, message) { super(message); this.name = 'AnalysisOutputError'; this.reason = reason }
+  constructor(reason, message, options) { super(message, options); this.name = 'AnalysisOutputError'; this.reason = reason }
+}
+
+/** A native model turn that ended without a completed response. */
+export class AnalysisModelError extends Error {
+  constructor(purpose, stopReason, failure, options) {
+    const status = Number.isInteger(failure?.status) ? failure.status : null
+    const code = typeof failure?.code === 'string' ? failure.code : null
+    super([purpose + ': analysis turn did not complete successfully (' + stopReason + ')', code, status && 'HTTP ' + status].filter(Boolean).join(' · '), options)
+    this.name = 'AnalysisModelError'
+    this.code = code
+    this.status = status
+    this.retryAfterMs = failure?.providerRetryAfterMs
+  }
+
+  get transient() {
+    if (this.status !== null) return [408, 429, 500, 502, 503, 504].includes(this.status)
+    return ['SERVER', 'RATE_LIMIT', 'TIMEOUT', 'TRANSPORT'].includes(this.code)
+  }
+}
+
+/** Keep model failure identifiers separate from diagnostics and validation feedback. */
+export function analysisFailure(error) {
+  if (error instanceof AnalysisModelError) return { kind: 'model', code: error.code, status: error.status }
+  if (error instanceof AnalysisOutputError) return { kind: 'output', code: error.reason }
+  if (error?.name === 'TimeoutError') return { kind: 'model', code: 'TIMEOUT' }
+  return null
+}
+
+async function readTurnFailure(persistence, sessionId) {
+  if (!persistence?.open) return null
+  const snapshot = await persistence.stat?.(sessionId)
+  const limit = 128
+  const offset = Math.max(0, (snapshot?.eventCount ?? 0) - limit)
+  const reader = await persistence.open(sessionId, 'read')
+  try {
+    const { events } = await reader.read(offset, limit)
+    const reason = events.findLast(event => event.type === 'turn/end')?.data.reason
+    return reason?.kind === 'error' ? reason.error : null
+  } finally {
+    await reader.close()
+  }
 }
 
 /**
@@ -50,7 +91,15 @@ export async function managedAnalysis(context, { purpose, instructions, input, c
     await dispose()
     lifetime.throwIfAborted()
     await context.sessionPersistence.flush()
-    if (result.stopReason !== 'completed') throw new Error(`${purpose}: analysis turn did not complete successfully (${result.stopReason})`)
+    if (result.stopReason !== 'completed') {
+      let failure
+      try {
+        if (result.stopReason === 'error') failure = await readTurnFailure(context.sessionPersistence, sessionId)
+      } catch (error) {
+        throw new AnalysisModelError(purpose, result.stopReason, null, { cause: error })
+      }
+      throw new AnalysisModelError(purpose, result.stopReason, failure)
+    }
     const text = result.output.filter(item => item.type === 'text').map(item => item.text).join('')
     if (!text) throw new AnalysisOutputError('empty', `${purpose}: analysis returned no text result`)
     if (text.length > maxOutputChars) {

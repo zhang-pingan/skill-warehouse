@@ -24,7 +24,11 @@ node test/history.perf.js
 
 Codex 开关联动回归使用 `node --test test/codex-enablement.test.js`，覆盖实验能力默认开启但 worker 默认关闭、显式配置与环境变量优先级、已保存开启状态的权限修复、初始化不连接、开关与权限原子提交、失败回退、允许 preset 下的关闭回退、无可用回退时保持原设置、并发连接合并、错误保留与重试、关闭期间连接排空，以及活动任务和模型越权保护。`test/adapter.test.js` 的 UDS 服务按握手能力校验 `runtimeWorkspaceRoots`，验证默认配置能创建会话且未授权的写操作仍被拒绝；同时覆盖 malformed RPC envelope 不抛出、不写入 Inbox、不触发通知或审批，非法响应不会结算 pending 请求，Inbox 写入失败会阻止分发，以及远端 method 不能触发本地生命周期事件。连接与执行使用隔离适配器和临时数据，不向日常 Codex 会话发送任务。
 
-检索性能回归由 `test/evaluation/retrieval-performance.test.js` 检查单次全文扫描、共享消息计数、前五条片段顺序、补充分页、归档错误与修改后的新请求。`query-thread-equivalence.js` 对比同步业务视图与真实线程的完整响应；`retrieval-equivalence.js` 对冻结源码验证检索语义。`test/query-reader.test.js` 和 `test/evaluation/query-thread.test.js` 验证队列上限、启动与排队超时、取消、异常退出、终止失败、只读连接、快照一致性与写后可见性；初始化测试验证清空前关闭连接，回收失败不清库或重开连接。规模、Host 响应性、资源和真实 Harness 工具测量统一见[B0 性能基线](../test/evaluation/README.md#b0-性能基线)。数据库定义未改变，不需要索引重建或数据迁移。
+检索性能回归由 `test/evaluation/retrieval-performance.test.js` 检查单次全文扫描、共享消息计数、前五条片段顺序、补充分页、归档错误与修改后的新请求。`query-thread-equivalence.js` 对比同步业务视图与真实线程的完整响应；`retrieval-equivalence.js` 对冻结源码验证检索语义。`test/query-reader.test.js` 和 `test/evaluation/query-thread.test.js` 验证队列上限、启动与排队超时、取消、异常退出、终止失败、只读连接、快照一致性与写后可见性；初始化测试验证清空前关闭连接，回收失败不清库或重开连接。规模、Host 响应性、资源和真实 Harness 工具测量统一见[B0 性能基线](../test/evaluation/README.md#b0-性能基线)。字符匹配用例核对规范化索引、完整词边界和原始引文。R-011 的隔离回放另核对旧账本和旧备份升级。
+
+有原文支持的实体别名使用同一份合成账本做成对回放，覆盖全局和项目范围、冷热正文、同名实体、失效来源、完整词边界和分页。五万条历史的规模语料另外包含 5,625 个别名，并通过隔离 Harness 的注册工具核验召回。见[别名召回验证](../test/evaluation/docs/retrieval-validation.md#r-012--用已有别名查找关联记忆)。
+
+历史任务主题检索使用合成账本核对旧任务的首批召回、严格结果优先、跨页顺序、范围筛选和原文取证。两种工具均通过隔离 Harness 的注册入口验证。见[主题召回验证](../test/evaluation/docs/retrieval-validation.md#r-013-历史任务主题兜底)。
 
 ## Harness 集成探针
 
@@ -54,7 +58,7 @@ Codex 目录回归覆盖旧目录已经不存在时指定新目录仍续接同�
 
 ## 提炼状态与记录
 
-在隔离的 Web profile 使用 probe 模型并提供一条可提炼经历，从记忆提炼记录页触发提炼，核对主会话状态与执行记录在运行和完成后自动更新。`/api/personal-agent-review-hold` 的 POST/DELETE 可在集成夹具中暂停/释放模型输出，便于检查运行状态；此路由只由测试探针注册。核对普通会话列表不出现提炼记录，日志按钮打开原生子会话，失败前未创建子会话的记录不提供日志按钮，并检查窄屏、明暗主题和退出后的轮询清理。
+在隔离的 Web profile 使用 probe 模型，预置可提炼经历和失败作业。定时提炼运行时从「后台状态」暂停自动提炼，核对本轮可完成、后续定时触发停止。再点击「重试失败提炼」，核对失败作业重新入队、提炼立即启动，以及主会话状态与执行记录自动更新。`/api/personal-agent-review-hold` 的 POST/DELETE 可在集成夹具中暂停/释放模型输出，便于检查运行状态；此路由只由测试探针注册。核对普通会话列表不出现提炼记录，日志按钮打开原生子会话，失败前未创建子会话的记录不提供日志按钮，并检查窄屏、明暗主题和退出后的轮询清理。
 
 ## 记忆界面
 

@@ -88,16 +88,19 @@ test('mixed temporary conversation fragments preserve project facts without reca
 })
 
 test('backend, DSH preset and model rules resolve independently and preserve Codex fields', () => {
-  const f = fixture({ codexWorkerEnabled:true, modelPolicies: { code: { worker: 'codex', model: 'configured-model', effort: 'high' } }, workerRules: [
+  const f = fixture({ codexWorkerEnabled:true, modelPolicies: { code: { provider: 'fixture', model: 'configured-model', effort: 'high' } },
+    workerModelPolicies: { dsh_cordis: 'code' }, workerRules: [
     { id: 'plugin', keywords: ['plugin'], capabilities: [], worker: 'dsh_subagent', agentPreset: 'cordis' },
     { id: 'code', keywords: [], capabilities: [], worker: 'codex', modelPolicy: 'code' },
   ] })
   try {
     const available = { codex: true, dsh_subagent: true }
-    assert.equal(resolveWorkerPolicy(f.config, { objective: 'Build a plugin', worker:'dsh_subagent',agentPreset:'cordis' }, available).agentPreset, 'cordis')
+    const dsh = resolveWorkerPolicy(f.config, { objective: 'Build a plugin', worker:'dsh_subagent',agentPreset:'cordis' }, available)
+    assert.equal(dsh.agentPreset, 'cordis')
+    assert.deepEqual(dsh.model, { model: 'configured-model', provider: 'fixture', effort: 'high' })
     const codex = resolveWorkerPolicy(f.config, { objective: 'Implement parser' }, available)
     assert.equal(codex.worker, 'codex')
-    assert.equal(codex.model.model, 'configured-model')
+    assert.deepEqual(codex.model, { model: 'configured-model', effort: 'high' })
     assert.equal(Object.hasOwn(codex, 'agentPreset'), false)
     assert.throws(() => resolveWorkerPolicy(f.config, { objective: 'Implement parser', worker: 'codex', agentPreset: 'standard' }, available), /新建 worker/)
   } finally { f.close() }
