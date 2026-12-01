@@ -3,7 +3,7 @@
   "current": {
     "id": "R-017",
     "directory": "results/r-017-mixed-script-tokenization",
-    "sourceCommit": "236d137ff9731a0eccce34fffb851365e332f048",
+    "sourceCommit": "7a9c42fd4eb8856ea213b4d236d66e422fb71437",
     "sourceSha256": "3b34dfe4dc9bc5a3d3be467d1bd5eb9e30f132680d38e3ed58791d19a0317d96",
     "sourceState": "R-017 production source changes are applied and committed in the linked plugin worktree.",
     "desktopStatus": "R-015 is the last desktop-verified version. The desktop process has not reloaded R-017.",
