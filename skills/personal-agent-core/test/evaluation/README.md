@@ -13,17 +13,17 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 | 入口 | 内容 |
 | --- | --- |
 | [优化方案](docs/memory-retrieval-context-plan.md) | 基线、前置性能工作及第 2、3 项的执行顺序和应用规则 |
-| [基线索引](baselines.json) | 当前对照、原始 B0、源码快照和测量文件 |
+| [基线索引](baselines.json) | 当前对照、原始 B0、Git 源码版本和测量文件 |
 | [B0 基线报告](docs/baseline-report.md) | 优化前的指标、测量条件、失败及适用范围 |
 | [检索优化验证](docs/retrieval-validation.md) | 第 2 项候选实验、验证和应用记录 |
 | [任务上下文优化验证](docs/context-validation.md) | 第 3 项候选实验、验证和应用记录 |
 | [确认样本设计](docs/confirmation-design.md) | 独立来源族、样本规划和统计规则 |
-| [结果目录](results/) | 各批次原始输入、输出、源码快照、审阅及用量 |
+| [结果目录](results/) | 各批次原始输入、输出、审阅、用量及历史对照的源码存档 |
 | [B0 汇总目录](results/b0-complete-2026-11-18/) | 基线完成记录、测量来源和自主执行汇总 |
 
 本目录根部的 JavaScript 与 JSON 文件保存执行、评分、评测自检、语料和机器可读协议；`docs/` 保存评测文档，`results/` 保存冻结证据。方案与逐步验证文档仅在任务进行期间维护；任务结束后将可持续使用的规则并入本说明及对应主题，删除临时方案和记录。
 
-后续检索实验以桌面已加载的 R-013 为对照。专项测量覆盖自然语言查询的历史任务首批召回、原文取证、严格查询回归及五万条历史的查询延迟。主会话问答、自主执行、生命周期或一般启动性能按相关实验的条件在当前对照上成对补测。原始 B0 保留源码与各分项结果，供完整优化结束后比较累计收益。见[基线索引](baselines.json)和[桌面核验](results/r-013-topic-fallback/desktop-load.json)。
+后续检索实验以桌面已加载的 R-014 为对照。专项测量覆盖同一历史任务的前五条严格命中证据、完整原文取证和五万条历史的查询延迟。主会话问答、自主执行、生命周期或一般启动性能按相关实验的条件在当前对照上成对补测。原始 B0 保留源码与各分项结果，供完整优化结束后比较累计收益。见[基线索引](baselines.json)和[桌面核验](results/r-014-evidence-ranking/desktop-load.json)。
 
 ## 数据与分组
 
@@ -41,12 +41,14 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 
 ```sh
 npm run test:evaluation
-node test/evaluation/run.js /Users/chelaile/Documents/deepseek-harness/default-workspace/personal-agent-core NEW_OUTPUT_DIRECTORY
+node test/evaluation/run.js . NEW_OUTPUT_DIRECTORY
 ```
 
 `npm run test:evaluation` 运行本目录全部 `*.test.js` 评测自检；插件的 `test` 和 `check` 命令也包含这些检查。
 
-第二条复跑插件目录的检索。将现场源码作为对照前，核对其哈希与基线索引的 `current.sourceSha256`，也可解包当前对照源码快照后使用对应目录。复跑必须换一个不存在的结果目录；运行器拒绝覆盖已有清单。也可用 `npm run eval:baseline` 自动生成新的结果目录，或在命令中指定隔离候选源码路径。执行时保持该源码及其依赖不变；清单记录文件哈希、Node/SQLite/CPU 版本与评分规则。
+第二条复跑当前插件目录的检索。按基线复测时，从对应的 `sourceCommit` 检出临时工作树，进入 `sourcePath`，按锁文件安装依赖，并核对 `sourceSha256`。历史对照只有 `snapshot` 时，使用索引所指的源码包。复跑须使用新的输出目录，也可用 `npm run eval:baseline` 自动生成。运行清单记录文件哈希、Node/SQLite/CPU 版本与评分规则。
+
+新实验在运行前记录对照和候选的完整 Git commit、源码哈希、有效配置和语料版本。在临时工作树运行后，删除工作树。已有测量清单中的压缩包哈希记录的是测量归档时的文件，当前源码获取方式以基线索引为准。
 
 [`fixture.js`](fixture.js) 使用独立临时目录、SQLite 和 Codex home。来源通过生产导入写入方法存储，已发布任务归属按合成快照灌入；不运行分段或记忆提炼模型。[`run.js`](run.js) 调用生产 `search_history`、`memory_search` 和 `discoverExecutionTargets`。每种原文存储状态运行三次独立建库，每次做首次遍历和重复遍历，分别请求 10/50 条候选。结果目录保存执行前清单、逐例 JSONL 和汇总；临时库在结束时关闭和删除。
 
@@ -97,7 +99,7 @@ worker 测量使用独立的分组求和资料，分别经生产 `executeObjecti
 
 `judge-native.js` 使用固定来源与评分准则做独立请求的语义审阅，清单注明评判与回答同模型的相关风险；它不构成独立人工盲评。`score-workers.js` 确定性比较最终产物、会话身份及源文件约束。`account-workers.js` 按 DSH 会话/事件编号去重；Codex 从归档原生日志只取每个独立会话的最终累计值，并核对逐次用量和 adapter 最终值，避免将两轮累计数相加。
 
-`archive-run.js OUTPUT_DIR` 在运行退出且临时凭据删除后归档冻结工具和原生 Session，工具哈希改变或档案已存在即拒绝。当前版本不应拿来重归档使用旧工具哈希的轮次；每轮保存自己的源码快照。后处理结果记录其工具及输入哈希，不改写原始结果、语料或 gold。
+`archive-run.js OUTPUT_DIR` 在运行退出且临时凭据删除后归档评测工具和原生 Session。归档使用运行清单登记的工具版本，工具哈希改变或档案已存在即拒绝。后处理结果记录工具及输入哈希，原始结果、语料和 gold 按测量版本保留。
 
 评测输入必须包含题目要求的时间和时区条件。夹具或工具接口故障与模型质量分开记录：修复实现故障后重新冻结受影响场景，保留旧证据；不得修改 gold、过滤失败或只挑选成功重复。
 
@@ -123,7 +125,7 @@ node test/evaluation/archive-run.js NEW_OUTPUT_DIR
 
 [`incremental-run.js`](incremental-run.js) 在 1k/10k/50k 消息库上测量生产来源追加、记忆新增和修改，每项三次独立样本、每样本二十次操作，并核对索引、来源及完整性；WAL checkpoint 单列，不混入模型提炼成本。
 
-增量协议固定了被测源码指纹，复现时使用该轮保存的源码快照；新实验须预先登记自己的协议与输出目录。汇总的 `batchMs` 是二十次写入的整批耗时，不能当作单次写入延迟。
+增量协议记录被测源码指纹。复现 B0 时，从基线索引指定的 Git commit 取源码，并按该次测量条件运行。新实验预先登记协议和输出目录。汇总的 `batchMs` 是二十次写入的整批耗时。
 
 [`confirmation-design.md`](docs/confirmation-design.md) 与 [`confirmation-design.json`](confirmation-design.json) 固定后续候选的来源族采样、三次成对重复、应用门槛、区间与跨候选错误率控制。样本量规划由 [`confirmation-design-analysis.js`](confirmation-design-analysis.js) 复现。B0 要求这些规则和对照证据可重现；未来候选的未见确认样本与 A/B 检验在候选固定后执行，不以当前小样本代替正式确认。
 
