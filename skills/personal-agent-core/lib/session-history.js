@@ -1,6 +1,6 @@
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { nowIso, sha256, stableId } from './ids.js'
-import { searchTerms, matchesSearchTerms, compileSearchTermGroups, compileHistoryTopicMatch, compileHistoryMatchRank, normalizeTaskLabel, historyMatchPreview } from './fts.js'
+import { searchTerms, matchesSearchTerms, compileSearchTermGroups, compileHistoryTopicMatch, compileHistoryMatchRank, compileHistoryPreviewPhrase, normalizeTaskLabel, historyMatchPreview } from './fts.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 
 /** Append a language preference only to generated background prose. */
@@ -369,11 +369,14 @@ export class SessionHistory {
     }
     if (_matchPreviews && evidenceMessages.size) {
       const previews = new Map()
+      const phrase = rankStrict && compileHistoryPreviewPhrase(query)
       for (const { matches } of page) for (const hit of matches) {
         const key = hit.matchedTerms ? `topic:${hit.evidenceId}` : hit.evidenceId
         if (!previews.has(key)) {
           const original = readOriginal.get(hit.evidenceId)?.text
-          previews.set(key, original == null ? '' : historyMatchPreview(original, hit.matchedTerms ? [hit.matchedTerms] : taskTerms))
+          previews.set(key, original == null ? '' : hit.matchedTerms
+            ? historyMatchPreview(original, [hit.matchedTerms])
+            : historyMatchPreview(original, taskTerms, phrase))
         }
         hit.snippet = previews.get(key)
       }

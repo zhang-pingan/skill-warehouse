@@ -8,6 +8,7 @@ const queryNoise = new Set([
 const substringTerm = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
 const wordPattern = /[\p{L}\p{N}_]+/gu
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
 const previewLimit = 240
 
 /** Normalize complete task labels for equality without changing their punctuation. */
@@ -140,6 +141,10 @@ function normalizedSpans(text, terms) {
       spans.push({ term, start, end: start + term.length })
     }
   }
+  return originalSpans(text, canonical, normalized, spans)
+}
+
+function originalSpans(text, canonical, normalized, spans) {
   if (!spans.length || canonical === text && normalized.length === text.length) return spans
 
   // Map only matched offsets back to whole source graphemes before slicing.
@@ -162,15 +167,26 @@ const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 const wordBoundaryBefore = '(?<![\\p{L}\\p{N}_])'
 const wordBoundaryAfter = '(?![\\p{L}\\p{N}_])'
 
+function historyPhrase(phrase) {
+  const phrasePattern = phrase.split(/\s+/u).map(escapeRegExp).join('\\s+')
+  const left = /^[\p{L}\p{N}_]/u.test(phrase) && !substringTerm.test([...phrase][0]) ? wordBoundaryBefore : ''
+  const right = /[\p{L}\p{N}_]$/u.test(phrase) && !substringTerm.test([...phrase].at(-1)) ? wordBoundaryAfter : ''
+  return { pattern: left + phrasePattern + right, left, right }
+}
+
+/** Compile normalized query phrase locations, including overlapping occurrences. */
+export function compileHistoryPreviewPhrase(query) {
+  const { pattern } = historyPhrase(normalizeSearchText(query).trim())
+  return new RegExp('(?=(' + pattern + '))', 'gu')
+}
+
 /** Rank strict history matches by a literal phrase and the closest distinct terms in normalized text. */
 export function compileHistoryMatchRank(query, terms) {
   const distinctTerms = [...new Set(terms.map(normalizeSearchText))]
   if (distinctTerms.length < 2) return null
   const phrase = normalizeSearchText(query).trim()
-  const phrasePattern = phrase.split(/\s+/u).map(escapeRegExp).join('\\s+')
-  const leftBoundary = /^[\p{L}\p{N}_]/u.test(phrase) && !substringTerm.test([...phrase][0]) ? wordBoundaryBefore : ''
-  const rightBoundary = /[\p{L}\p{N}_]$/u.test(phrase) && !substringTerm.test([...phrase].at(-1)) ? wordBoundaryAfter : ''
-  const matchesPhrase = new RegExp(leftBoundary + phrasePattern + rightBoundary, 'u')
+  const { pattern, left, right } = historyPhrase(phrase)
+  const matchesPhrase = new RegExp(pattern, 'u')
   const subwords = distinctTerms.filter(term => substringTerm.test(term))
   const words = distinctTerms.filter(term => !substringTerm.test(term))
   const wordMatches = words.length ? new RegExp(wordBoundaryBefore + '(?:' + words.map(escapeRegExp).join('|') + ')' + wordBoundaryAfter, 'gu') : null
@@ -180,7 +196,7 @@ export function compileHistoryMatchRank(query, terms) {
     parts.length === 2 && words.length > 0 && parts.every(part => distinctTerms.includes(part) && /^[\p{L}\p{N}_]+$/u.test(part))
       && distinctTerms.every(term => parts.some(part => part.includes(term)))
   )
-  const compactPhrase = compact ? new RegExp(leftBoundary + escapeRegExp(phrase) + rightBoundary, 'u') : null
+  const compactPhrase = compact ? new RegExp(left + escapeRegExp(phrase) + right, 'u') : null
   const best = { literal: true, coverage: distinctTerms.length, width: phrase.length }
   return text => {
     const normalized = normalizeSearchText(text)
@@ -250,12 +266,7 @@ function previewStart(spans, width, lastStart) {
   return Math.max(best.first, Math.min(best.last, anchor - 64))
 }
 
-/** Return one bounded, verbatim source excerpt around the largest group of matching terms. */
-export function historyMatchPreview(text, termGroups) {
-  if (text.length <= previewLimit) return text
-  const spans = normalizedSpans(text, [...new Set(termGroups.flat())])
-  const width = previewLimit - 2
-  let start = spans.length ? previewStart(spans, width, text.length - width) : 0
+function clippedPreview(text, start) {
   // Keep both halves of a Unicode surrogate pair on the same side of a cut.
   const lowSurrogate = at => /[\uDC00-\uDFFF]/u.test(text[at] ?? '')
   if (lowSurrogate(start)) start++
@@ -264,5 +275,49 @@ export function historyMatchPreview(text, termGroups) {
     end--
     if (lowSurrogate(end)) end--
   }
+  return formatPreview(text, start, end)
+}
+
+function formatPreview(text, start, end) {
   return `${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
+}
+
+function fitsPreview(text, { start, end }) {
+  return end - start + Number(start > 0) + Number(end < text.length) <= previewLimit
+}
+
+function phrasePreview(text, phrase) {
+  const canonical = text.normalize('NFKC')
+  const normalized = canonical.toLocaleLowerCase()
+  const matches = Array.from(normalized.matchAll(phrase), match => ({
+    start: match.index, end: match.index + match[1].length,
+  }))
+  const spans = originalSpans(text, canonical, normalized, matches)
+  if (!spans.length) return null
+  const segments = sentences.segment(text)
+  let first
+  for (const span of spans) {
+    if (!fitsPreview(text, span)) continue
+    first ??= span
+    const sentence = segments.containing(span.start)
+    const start = sentence.index + sentence.segment.length - sentence.segment.trimStart().length
+    const end = sentence.index + sentence.segment.trimEnd().length
+    if (start <= span.start && end >= span.end && fitsPreview(text, { start, end })) {
+      return formatPreview(text, start, end)
+    }
+  }
+  if (!first) return null
+  const width = previewLimit - 2
+  const start = Math.min(first.start, Math.max(0, first.end - width, Math.min(first.start - 64, text.length - width)))
+  return clippedPreview(text, start)
+}
+
+/** Return a bounded, verbatim source excerpt around a full phrase or matching terms. */
+export function historyMatchPreview(text, termGroups, phrase = null) {
+  if (text.length <= previewLimit) return text
+  const preferred = phrase && phrasePreview(text, phrase)
+  if (preferred) return preferred
+  const spans = normalizedSpans(text, [...new Set(termGroups.flat())])
+  const width = previewLimit - 2
+  return clippedPreview(text, spans.length ? previewStart(spans, width, text.length - width) : 0)
 }
