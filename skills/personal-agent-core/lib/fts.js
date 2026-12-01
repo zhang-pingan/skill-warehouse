@@ -6,7 +6,7 @@ const queryNoise = new Set([
 ])
 
 const substringTerm = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
-const wordPattern = /[\p{L}\p{N}_]+/gu
+const wordPattern = /\p{Script=Han}+|[[\p{L}\p{N}_]--\p{Script=Han}]+/gv
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
 const previewLimit = 240
@@ -16,7 +16,7 @@ export const normalizeTaskLabel = value => String(value ?? '').normalize('NFKC')
 
 export function searchTerms(input) {
   const text = String(input ?? '').normalize('NFKC')
-  const words = text.match(/[\p{L}\p{N}_]+/gu) ?? []
+  const words = text.match(wordPattern) ?? []
   const runs = text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu) ?? []
   const cjk = runs.flatMap(run => run.length < 2 ? [run] : Array.from({ length: run.length - 1 }, (_, index) => run.slice(index, index + 2)))
   return [...new Set([...words, ...cjk])].slice(0, 48)
@@ -164,8 +164,8 @@ function originalSpans(text, canonical, normalized, spans) {
 }
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-const wordBoundaryBefore = '(?<![\\p{L}\\p{N}_])'
-const wordBoundaryAfter = '(?![\\p{L}\\p{N}_])'
+const wordBoundaryBefore = '(?:(?<![\\p{L}\\p{N}_])|(?<=[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}]))'
+const wordBoundaryAfter = '(?:(?![\\p{L}\\p{N}_])|(?=[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}]))'
 
 function historyPhrase(phrase) {
   const phrasePattern = phrase.split(/\s+/u).map(escapeRegExp).join('\\s+')

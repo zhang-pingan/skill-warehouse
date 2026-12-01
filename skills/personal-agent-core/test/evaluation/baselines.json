@@ -1,43 +1,40 @@
 {
   "sourcePath": "skills/personal-agent-core",
   "current": {
-    "id": "R-015",
-    "directory": "results/r-015-phrase-previews",
-    "sourceCommit": "d13cd3c6f77d226c4ddedd889c96573b7b099f2c",
-    "sourceSha256": "d44ca97ce6b80cac755601a3a0da31d3a632005729afc61cf7254196e2d1a8ae",
-    "desktopStatus": "Desktop Host loaded the linked plugin and displayed Memory System search results.",
-    "desktopEvidence": "desktop-load.json",
-    "role": "Default comparison for subsequent retrieval experiments",
+    "id": "R-017",
+    "directory": "results/r-017-mixed-script-tokenization",
+    "sourceCommit": "236d137ff9731a0eccce34fffb851365e332f048",
+    "sourceSha256": "3b34dfe4dc9bc5a3d3be467d1bd5eb9e30f132680d38e3ed58791d19a0317d96",
+    "sourceState": "R-017 production source changes are applied and committed in the linked plugin worktree.",
+    "desktopStatus": "R-015 is the last desktop-verified version. The desktop process has not reloaded R-017.",
+    "role": "Default source comparison for subsequent retrieval experiments",
     "control": {
-      "id": "R-014",
-      "directory": "results/r-014-evidence-ranking",
-      "sourceCommit": "103beae6e5b0d99af271f03aa741d1d78e8f74e5",
-      "sourceSha256": "f264b6f1ac90da09131c1186e11bf279d3d3987aa5e5da92298a49cf7090ddd7"
+      "id": "R-016",
+      "directory": "results/r-016-evidence-context",
+      "sourceCommit": "236d137ff9731a0eccce34fffb851365e332f048",
+      "sourceSha256": "b0f2811854382d32468c7a01ecc4d1f64a5b907d200df254d051764ad184fdc3"
     },
     "measurements": {
-      "phrasePreviews": {
-        "runner": "replay.mjs",
-        "applied": "applied-replay.json",
-        "checks": "applied-check.log"
+      "mixedScriptRetrieval": {
+        "pairedReplay": "final-paired-replay.json",
+        "fixedSuiteComparison": "final-suite-comparison.json",
+        "scaleSummary": "performance-candidate-optimized/summary.json",
+        "modelDiagnostic": "model-candidate-final/model-comparison.json",
+        "appliedCheck": "applied-check.log",
+        "excludedAttempts": "attempts.json"
       },
-      "corpusRegression": "corpus-guard.json",
-      "queryScale": "measurement.json",
-      "isolatedHarness": "profiles.jsonl"
+      "sourceChanges": [
+        "lib/fts.js",
+        "test/fts-mixed-script.test.js"
+      ]
     },
     "artifactHashes": {
-      "applied-source.json": "4ac14dd8f53bc5283ba90ab121ea07347cf767f492311eec79d5b04518e5df6c",
-      "replay.mjs": "692293fcf3273008f5e8d67e363e1683715596647b13429fd8b7a6d7fbf82644",
-      "replay.json": "702d3c48663a163f88109a1d50eae95310314500c97bb3c2e50d49c41fa8a81a",
-      "applied-replay.json": "702d3c48663a163f88109a1d50eae95310314500c97bb3c2e50d49c41fa8a81a",
-      "corpus-guard.mjs": "56e6b1ff2eed820d25a5d74cd5537e3ee0d4710d1ecbd8ab1925da4fa7e59c0c",
-      "corpus-guard.json": "e6f08687fb76c2ff8dc902401bb58f5d5564a5d1a63ee6291d466a85cafebf65",
-      "measure.mjs": "6cd8191e3d80c2158a4c38c9f7e4e682590672ed0473b1c2acc5afb50abca378",
-      "measurement.json": "89c62d352fe8fba6165f88b83d8e182bf76b8b0ee367553a0990061a36536477",
-      "profiles.jsonl": "35ea46d74fe9aa53eef73852eced66224610431351b679980b828400cecc86e2",
-      "applied-check.log": "b2ef16bfa5acf1f0cbeaa164cb39ac71186aed7f6801e78b48d103bf91b16b44",
-      "candidate.patch": "cdcd759f1fcf9c71964114a32b69d2388bf2e69ba513c8b82db910eadfa4c3be",
-      "desktop-load.json": "4a22b10b9e96ee056953feb38135f8ce674a4ba36e7e6b5a1ce5debfbcfbf548",
-      "decision.json": "f2f4041a0a43b1025151f88e37630751587ef8c46c7250a9f0885227726d3291"
+      "final-paired-replay.json": "7ef9755ff1efeba6e90b7bd34d72fdf7afd1724a1821cf9c2531c5d150f9283d",
+      "final-suite-comparison.json": "46554693755422e685533eb0bc9ba5a1e007cfb86635b55bcdaf946271ade440",
+      "performance-candidate-optimized/summary.json": "ad34de4cf97fe18f03f2a6210e8715ecadfd7512cea49497179e6ce01c558a05",
+      "model-candidate-final/model-comparison.json": "d51106dc27fe26ba55bb000ad0210bbdb9af55066d83d4c87821005027553769",
+      "applied-check.log": "0238121553f673d0ce4c649ede0c226264c78b420c69905add894d419b31b62a",
+      "attempts.json": "e5410c6b13ec0891db0c8e7b540c4c94601ac25f37aa6129bdd0749358252152"
     },
     "retestOnCurrentSourceWhenRelevant": [
       "model answer and citation quality",
