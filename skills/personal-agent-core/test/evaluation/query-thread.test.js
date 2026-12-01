@@ -23,7 +23,16 @@ test('task-scoped evidence reads return the original text for each owning task',
       assert.equal(unscoped.type,'experience')
       assert.match(unscoped.content,/Shared orchid/)
       assert.equal(unscoped.source.citation.locator,locator)
-      for (const sessionTaskId of taskIds) assert.deepEqual(await get({sessionTaskId,evidenceId}),unscoped)
+      for (const sessionTaskId of taskIds) {
+        const { surrounding, contextPage, ...scoped } = await get({sessionTaskId,evidenceId})
+        const { surrounding: allNeighbors, contextPage: allPage, ...original } = unscoped
+        assert.deepEqual(scoped, original)
+        const memberIds = new Set((await get({ sessionTaskId })).messages.map(message => message.id))
+        assert.ok(surrounding.every(message => memberIds.has(message.id)))
+        assert.ok(surrounding.length < allNeighbors.length)
+        assert.equal(contextPage.hasMore, false)
+        assert.equal(allPage.limit, 100)
+      }
     }
 
     const evidenceId = maps.messages.get('message-002-a-01')
@@ -43,6 +52,7 @@ test('task-scoped evidence reads return the original text for each owning task',
     await assert.rejects(get({sessionTaskId:taskIds[0],evidenceId:raw.evidenceId}),missing)
     db.prepare("UPDATE evidence SET redaction_state='redacted' WHERE evidence_id=?").run(evidenceId)
     await assert.rejects(get({sessionTaskId:'task-002-a',evidenceId}),missing)
+    assert.equal(await get({evidenceId}),null)
     assert.equal(await get({evidenceId:'missing-evidence'}),null)
     assert.equal(await get({sessionTaskId:'missing-task'}),null)
   } finally { await f.close() }

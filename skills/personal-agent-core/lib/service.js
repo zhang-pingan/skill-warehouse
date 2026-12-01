@@ -12,6 +12,7 @@ import { resolveExecutionIntent, inspectNativeTarget, inspectTaskAdmission, asso
 import { AnalysisRuns } from './analysis-runs.js'
 import { backgroundLanguage } from './session-history.js'
 import { MemorySystem } from './memory-system.js'
+import { evidenceContextOptions } from './evidence-context.js'
 import path from 'node:path'
 import { LedgerDatabase } from './database.js'
 import { Ledger } from './ledger.js'
@@ -1122,7 +1123,7 @@ export class PersonalAgentService {
   readQuery(kind, args = {}, { signal = null } = {}) {
     this.assertMemoryAvailable()
     const { signal: inputSignal, ...input } = args
-    const settings = Object.fromEntries(['maxHistoryRecordBytes','memoryExtractionRetryLimit','memorySearchDefaultLimit','memorySearchMaxLimit','routeCandidateLimit','routeResumeThreshold'].map(key => [key, this.config[key]]))
+    const settings = Object.fromEntries(['maxHistoryRecordBytes','memoryExtractionRetryLimit','memorySearchDefaultLimit','memorySearchMaxLimit','memoryContextOutputChars','routeCandidateLimit','routeResumeThreshold'].map(key => [key, this.config[key]]))
     return this.queryReader.run({ kind, args: input, now: this.ledger.clock(), settings, extractionRunning: !!this.memory.running, historyRead: this.flags.enabled('history.read') }, { signal: signal ?? inputSignal })
   }
 
@@ -2237,6 +2238,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         return { ...result, retrieval }
       }
       case 'memory_get': return this.manageMemory({ action: 'get', memoryId: args.memoryId, entityId: args.entityId,
+        evidenceContext: evidenceContextOptions(args),
         evidenceId: args.evidenceId, taskId: args.taskId, sessionTaskId: args.sessionTaskId, historyMessageId: args.historyMessageId,
         offset: args.offset, limit: args.limit, version: args.version, edgeId: args.edgeId, projectId: args.projectId }, { actor, agent, signal })
       case 'remember': return this.manageMemory({ ...args, action: 'remember' }, { actor, agent })

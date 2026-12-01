@@ -24,14 +24,14 @@ export function executeRead(db, request) {
       if (args.projectId != null) return readProjectDetail(memory, ledger, db, args)
       if (args.historyMessageId) return ledger.history.message(args.historyMessageId)
       if (args.sessionTaskId && args.evidenceId) {
-        const source = memory.getExperience(args.evidenceId, { sessionTaskId: args.sessionTaskId })
+        const source = memory.getExperience(args.evidenceId, { sessionTaskId: args.sessionTaskId, context: args.evidenceContext })
         if (source) return source
         throw Object.assign(new Error('指定任务中没有这条可读取的证据，请刷新任务详情并使用其中的证据 ID。'),
           { code: 'HISTORY_TASK_EVIDENCE_NOT_FOUND', statusCode: 404 })
       }
       if (args.sessionTaskId) return ledger.history.get(args.sessionTaskId, { offset: args.offset ?? 0, limit: args.limit ?? 30, version: args.version })
       for (const [id, read] of [[args.memoryId, 'get'], [args.entityId, 'getEntity'], [args.evidenceId, 'getExperience'], [args.edgeId, 'getRelation']]) {
-        const value = id ? memory[read](id) : null
+        const value = id ? memory[read](id, read === 'getExperience' ? { context: args.evidenceContext } : undefined) : null
         if (value) return value
       }
       if (!args.taskId) return null
@@ -52,7 +52,7 @@ function readProjectDetail(memory, ledger, db, args) {
   if (!args.historyMessageId && args.sessionTaskId && project.has('historicalTask', args.sessionTaskId)) {
     if (args.evidenceId) {
       const source = project.has('experience', args.evidenceId)
-        && memory.getExperience(args.evidenceId, { sessionTaskId: args.sessionTaskId, project })
+        && memory.getExperience(args.evidenceId, { sessionTaskId: args.sessionTaskId, project, context: args.evidenceContext })
       if (source) return source
     } else {
       const detail = ledger.history.get(args.sessionTaskId, { offset: args.offset ?? 0, limit: args.limit ?? 30, version: args.version })
@@ -67,7 +67,9 @@ function readProjectDetail(memory, ledger, db, args) {
   if (!args.historyMessageId && !args.sessionTaskId) {
     if (args.memoryId && project.has('memory', args.memoryId)) return project.memoryView(memory.get(args.memoryId))
     if (args.entityId && project.has('entity', args.entityId)) return project.entityView(memory.getEntity(args.entityId))
-    if (args.evidenceId && project.has('experience', args.evidenceId)) return memory.getExperience(args.evidenceId, { project })
+    if (args.evidenceId && project.has('experience', args.evidenceId)) {
+      return memory.getExperience(args.evidenceId, { project, context: args.evidenceContext })
+    }
     if (args.edgeId) {
       const relation = memory.getProjectRelation(args.edgeId, project)
       if (relation) return relation

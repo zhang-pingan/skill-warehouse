@@ -64,6 +64,7 @@ export function resolveConfig(input = {}, env = process.env) {
     memorySearchIncludeCandidates: bool(input.memorySearchIncludeCandidates, false),
     memorySearchDefaultLimit: 20,
     memorySearchMaxLimit: 100,
+    memoryContextOutputChars: positiveInteger(input, 'memoryContextOutputChars', 12_000),
     memoryExtractionIntervalMs: positiveInteger(input, 'memoryExtractionIntervalMs', 300_000),
     memoryExtractionBatchSize: positiveInteger(input, 'memoryExtractionBatchSize', 12),
     memoryExtractionBudgetMs: positiveInteger(input, 'memoryExtractionBudgetMs', 600_000),

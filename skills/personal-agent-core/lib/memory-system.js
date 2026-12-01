@@ -6,6 +6,7 @@ import { cleanText, nowIso, parseJson, sha256, stableId } from './ids.js'
 import { searchTerms, matchedSearchTerms, matchesSearchTerms } from './fts.js'
 import { refreshMemorySearchIndex } from './memory-search-index.js'
 import { MemoryProjectScope, containsOnlyProjectQuotes, evidenceProject } from './memory-project-scope.js'
+import { readEvidenceContext } from './evidence-context.js'
 
 const entityTypes = new Set(['user','project','repository','person','tool','task','session','artifact','other'])
 const memoryKinds = new Set(['fact','reflection','decision','summary'])
@@ -72,17 +73,22 @@ export class MemorySystem {
   }
 
   /** Return a source experience and its derived memories. A task scope requires readable evidence linked to that task. */
-  getExperience(evidenceId, { sessionTaskId = null, project = null } = {}) {
+  getExperience(evidenceId, { sessionTaskId = null, project = null, context } = {}) {
     const row = this.db.prepare(`SELECT e.*,source_text(b.content,b.compressed,b.content_hash) AS content FROM evidence e JOIN source_blobs b USING(content_hash)
       WHERE e.evidence_id=?
+      AND (?=0 OR e.redaction_state='none')
       AND (? IS NULL OR (e.redaction_state='none' AND EXISTS (
         SELECT 1 FROM session_task_messages l JOIN history_messages m USING(message_id)
         WHERE l.session_task_id=? AND m.evidence_id=e.evidence_id
-      )))`).get(evidenceId, sessionTaskId, sessionTaskId)
+      )))`).get(evidenceId, Number(!!context), sessionTaskId, sessionTaskId)
     if (!row) return null
+    const neighbors = context && readEvidenceContext(this.db, row, {
+      ...context, sessionTaskId, projectId: project?.projectId, bodyBudget: this.service.config.memoryContextOutputChars,
+    }, source => this.sourceView(source))
     if (project) return {
       id: evidenceId, type: 'experience', content: row.content, projectId: project.projectId,
       source: this.sourceView({ ...row, stance: 'source', quote: null }),
+      ...neighbors,
     }
     const entityIds = new Set([
       ...this.db.prepare('SELECT entity_id FROM memory_entity_sources WHERE evidence_id=?').all(evidenceId).map(item => item.entity_id),
@@ -94,7 +100,9 @@ export class MemorySystem {
       id: evidenceId,
       type: 'experience',
       sessionTasks: this.db.prepare('SELECT t.session_task_id AS id,t.title FROM history_messages m JOIN session_task_messages l USING(message_id) JOIN session_tasks t USING(session_task_id) WHERE m.evidence_id=?').all(evidenceId),
-      surrounding: this.db.prepare('SELECT n.message_id AS id,n.evidence_id AS evidenceId,n.occurred_at AS occurredAt FROM history_messages m JOIN history_messages n ON n.session_ref_id=m.session_ref_id WHERE m.evidence_id=? ORDER BY ABS(n.source_order-m.source_order),n.source_order LIMIT 9').all(evidenceId),
+      ...(neighbors ?? {
+        surrounding: this.db.prepare('SELECT n.message_id AS id,n.evidence_id AS evidenceId,n.occurred_at AS occurredAt FROM history_messages m JOIN history_messages n ON n.session_ref_id=m.session_ref_id WHERE m.evidence_id=? ORDER BY ABS(n.source_order-m.source_order),n.source_order LIMIT 9').all(evidenceId),
+      }),
       content: row.content,
       note: row.memory_note,
       tags: parseJson(row.memory_tags_json, []),
