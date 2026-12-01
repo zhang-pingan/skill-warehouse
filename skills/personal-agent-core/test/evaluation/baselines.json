@@ -1,45 +1,43 @@
 {
   "sourcePath": "skills/personal-agent-core",
   "current": {
-    "id": "R-014",
-    "directory": "results/r-014-evidence-ranking",
-    "sourceCommit": "103beae6e5b0d99af271f03aa741d1d78e8f74e5",
-    "sourceSha256": "f264b6f1ac90da09131c1186e11bf279d3d3987aa5e5da92298a49cf7090ddd7",
-    "desktopStatus": "Desktop Host loaded the linked plugin and opened the Memory System.",
+    "id": "R-015",
+    "directory": "results/r-015-phrase-previews",
+    "sourceCommit": "d13cd3c6f77d226c4ddedd889c96573b7b099f2c",
+    "sourceSha256": "d44ca97ce6b80cac755601a3a0da31d3a632005729afc61cf7254196e2d1a8ae",
+    "desktopStatus": "Desktop Host loaded the linked plugin and displayed Memory System search results.",
     "desktopEvidence": "desktop-load.json",
     "role": "Default comparison for subsequent retrieval experiments",
     "control": {
-      "id": "R-013",
-      "directory": "results/r-013-topic-fallback",
-      "sourceCommit": "bdfd2125008605a6720f247a7a8a7cc4b7ca9636",
-      "sourceSha256": "bad70b6ea6970cc11276559946c28761cf4cbae335cf672a4c21d5358b36470a"
+      "id": "R-014",
+      "directory": "results/r-014-evidence-ranking",
+      "sourceCommit": "103beae6e5b0d99af271f03aa741d1d78e8f74e5",
+      "sourceSha256": "f264b6f1ac90da09131c1186e11bf279d3d3987aa5e5da92298a49cf7090ddd7"
     },
     "measurements": {
-      "evidenceRecall": {
+      "phrasePreviews": {
         "runner": "replay.mjs",
         "applied": "applied-replay.json",
         "checks": "applied-check.log"
       },
       "corpusRegression": "corpus-guard.json",
-      "queryScale": "performance-summary.json",
+      "queryScale": "measurement.json",
       "isolatedHarness": "profiles.jsonl"
     },
     "artifactHashes": {
-      "applied-source.json": "9fe5087e492f207472f21607572a487f075787ddbd8f2d37e8c70842d513b780",
-      "replay.mjs": "7d3f004394bd8ace0c2d72a18ada56db36e678a158263ba8a152ce64722cdb05",
-      "replay.json": "bc5e3ba22d5d809ef9ddca9c370978dd3455de860f8be97d53a1c4c0cded11b5",
-      "applied-replay.json": "bc5e3ba22d5d809ef9ddca9c370978dd3455de860f8be97d53a1c4c0cded11b5",
-      "corpus-guard.mjs": "a885427a39b873a20aa2c2a2b8d662b796b03cfdbc108f6536ca7e280ab3277f",
-      "corpus-guard.json": "974552ca9274de8004516f6c71d8c8622bd96c05b4092179b1f30e516bb357bb",
-      "measure.mjs": "9a875d7f0905ba48ce8e11597ed2e90db299ba9a0ab98cab3d9297aa7a480686",
-      "measurement-compact-first.json": "a43c48526e6c04c9a0d3b3a6cd672b196e6c5282593a9feb62a3618bd0859c2d",
-      "measurement.json": "b88a1a9597fc0c1c0af17a9bd2a31663a0e984d95e1550d2cfeb1f1e07b45111",
-      "performance-summary.json": "f124a4bc6fc6418d55dc6d331c3a504c084e39f6a6fa1aae47699e156f8077ef",
-      "profiles.jsonl": "f31bdaed0f035b45807686319ec8f095e91d16b5bcd0423f97b3c23eb8870b08",
-      "applied-check.log": "7238dbe522840ae55cfe1e0b17fbd96a2e7bd3677846698139cb43bd888401aa",
-      "candidate.patch": "3ce88340ecfd50ad8fffb88585f78138b18e78687221ea6fb8752bddc94d4070",
-      "desktop-load.json": "88ed8b217001db4f929e247d286025483510e6ab73702b0c5d60a397a565edf9",
-      "decision.json": "9c165a9ff06a7040c1b88c723466a5c3e9e456577f321b8b591c0d3fb5658ab7"
+      "applied-source.json": "4ac14dd8f53bc5283ba90ab121ea07347cf767f492311eec79d5b04518e5df6c",
+      "replay.mjs": "692293fcf3273008f5e8d67e363e1683715596647b13429fd8b7a6d7fbf82644",
+      "replay.json": "702d3c48663a163f88109a1d50eae95310314500c97bb3c2e50d49c41fa8a81a",
+      "applied-replay.json": "702d3c48663a163f88109a1d50eae95310314500c97bb3c2e50d49c41fa8a81a",
+      "corpus-guard.mjs": "56e6b1ff2eed820d25a5d74cd5537e3ee0d4710d1ecbd8ab1925da4fa7e59c0c",
+      "corpus-guard.json": "e6f08687fb76c2ff8dc902401bb58f5d5564a5d1a63ee6291d466a85cafebf65",
+      "measure.mjs": "6cd8191e3d80c2158a4c38c9f7e4e682590672ed0473b1c2acc5afb50abca378",
+      "measurement.json": "89c62d352fe8fba6165f88b83d8e182bf76b8b0ee367553a0990061a36536477",
+      "profiles.jsonl": "35ea46d74fe9aa53eef73852eced66224610431351b679980b828400cecc86e2",
+      "applied-check.log": "b2ef16bfa5acf1f0cbeaa164cb39ac71186aed7f6801e78b48d103bf91b16b44",
+      "candidate.patch": "cdcd759f1fcf9c71964114a32b69d2388bf2e69ba513c8b82db910eadfa4c3be",
+      "desktop-load.json": "4a22b10b9e96ee056953feb38135f8ce674a4ba36e7e6b5a1ce5debfbcfbf548",
+      "decision.json": "f2f4041a0a43b1025151f88e37630751587ef8c46c7250a9f0885227726d3291"
     },
     "retestOnCurrentSourceWhenRelevant": [
       "model answer and citation quality",
