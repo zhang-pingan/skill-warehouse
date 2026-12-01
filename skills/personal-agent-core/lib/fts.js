@@ -158,6 +158,68 @@ function normalizedSpans(text, terms) {
   return normalizedEnd === normalized.length ? spans : []
 }
 
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+const wordBoundaryBefore = '(?<![\\p{L}\\p{N}_])'
+const wordBoundaryAfter = '(?![\\p{L}\\p{N}_])'
+
+/** Rank strict history matches by a literal phrase and the closest distinct terms in normalized text. */
+export function compileHistoryMatchRank(query, terms) {
+  const distinctTerms = [...new Set(terms.map(normalizeSearchText))]
+  if (distinctTerms.length < 2) return null
+  const phrase = normalizeSearchText(query).trim()
+  const phrasePattern = phrase.split(/\s+/u).map(escapeRegExp).join('\\s+')
+  const leftBoundary = /^[\p{L}\p{N}_]/u.test(phrase) && !substringTerm.test([...phrase][0]) ? wordBoundaryBefore : ''
+  const rightBoundary = /[\p{L}\p{N}_]$/u.test(phrase) && !substringTerm.test([...phrase].at(-1)) ? wordBoundaryAfter : ''
+  const matchesPhrase = new RegExp(leftBoundary + phrasePattern + rightBoundary, 'u')
+  const subwords = distinctTerms.filter(term => substringTerm.test(term))
+  const words = distinctTerms.filter(term => !substringTerm.test(term))
+  const wordMatches = words.length ? new RegExp(wordBoundaryBefore + '(?:' + words.map(escapeRegExp).join('|') + ')' + wordBoundaryAfter, 'gu') : null
+  const parts = phrase.split(' ')
+  const compact = phrase.length <= previewLimit && (
+    parts.length === 1 && subwords.includes(phrase) && distinctTerms.every(term => phrase.includes(term)) ||
+    parts.length === 2 && words.length > 0 && parts.every(part => distinctTerms.includes(part) && /^[\p{L}\p{N}_]+$/u.test(part))
+      && distinctTerms.every(term => parts.some(part => part.includes(term)))
+  )
+  const compactPhrase = compact ? new RegExp(leftBoundary + escapeRegExp(phrase) + rightBoundary, 'u') : null
+  const best = { literal: true, coverage: distinctTerms.length, width: phrase.length }
+  return text => {
+    const normalized = normalizeSearchText(text)
+    // A complete single term or two terms separated by a word boundary already cover the shortest possible span.
+    if (compactPhrase && normalized.includes(phrase) && compactPhrase.test(normalized)) return best
+    const literal = matchesPhrase.test(normalized)
+    const spans = wordMatches ? Array.from(normalized.matchAll(wordMatches), match => ({
+      term: match[0], start: match.index, end: match.index + match[0].length,
+    })) : []
+    for (const term of subwords) {
+      for (let start = normalized.indexOf(term); start !== -1; start = normalized.indexOf(term, start + 1)) {
+        spans.push({ term, start, end: start + term.length })
+      }
+    }
+    spans.sort((a, b) => a.end - b.end)
+    const starts = new Map()
+    let coverage = 0
+    let width = Infinity
+    for (const span of spans) {
+      starts.set(span.term, Math.max(starts.get(span.term) ?? 0, span.start))
+      let count = 0
+      let earliest = span.end
+      for (const [term, start] of starts) {
+        if (span.end - start > previewLimit) starts.delete(term)
+        else {
+          count++
+          earliest = Math.min(earliest, start)
+        }
+      }
+      const distance = span.end - earliest
+      if (count > coverage || count === coverage && distance < width) {
+        coverage = count
+        width = distance
+      }
+    }
+    return { literal, coverage, width }
+  }
+}
+
 function previewStart(spans, width, lastStart) {
   // Each occurrence contributes its term for every window that contains the full occurrence.
   const events = []

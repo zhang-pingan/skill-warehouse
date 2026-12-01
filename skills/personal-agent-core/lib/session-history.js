@@ -1,6 +1,6 @@
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { nowIso, sha256, stableId } from './ids.js'
-import { searchTerms, matchesSearchTerms, compileSearchTermGroups, compileHistoryTopicMatch, normalizeTaskLabel, historyMatchPreview } from './fts.js'
+import { searchTerms, matchesSearchTerms, compileSearchTermGroups, compileHistoryTopicMatch, compileHistoryMatchRank, normalizeTaskLabel, historyMatchPreview } from './fts.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 
 /** Append a language preference only to generated background prose. */
@@ -203,6 +203,8 @@ export class SessionHistory {
     const topic = _topicFallback && rawSearch && !taskId && !_exactTaskName && !_rankedTaskLimit
       && _rankedTaskQueries.length === 1 && _rankedTaskQueries[0] === query
       ? compileHistoryTopicMatch(query, taskTerms[0]) : null
+    const rankStrict = _matchPreviews && _rankedTaskQueries.length === 1 && _rankedTaskQueries[0] === query
+      ? compileHistoryMatchRank(query, taskTerms[0]) : null
     const matchesTask = compileSearchTermGroups(taskTerms)
     const clauses = ['1'], params=[]
     limit=_window||Math.min(200,Math.max(1,Number(limit)||50));offset=Math.max(0,Number(offset)||0)
@@ -244,12 +246,14 @@ export class SessionHistory {
         evidenceMessages.set(message.evidence_id, owners)
       }
     }
-    // Snippets use SQLite BINARY message-ID order, then FTS rowid; result ranking is separate.
+    // Use SQLite BINARY message-ID order and FTS rowid to break evidence ties.
     const compareHits = (a, b) => Buffer.compare(Buffer.from(a.message_id), Buffer.from(b.message_id)) || a.rowid - b.rowid
-    const readTopicSource = topic && this.db.prepare(`SELECT e.memory_note,e.memory_tags_json
+    const readEvidenceMetadata = topic && this.db.prepare(`SELECT e.memory_note,e.memory_tags_json
       FROM evidence e WHERE e.evidence_id=? AND e.redaction_state='none'`)
     const readOriginal = (topic || _matchPreviews) && this.db.prepare(`SELECT source_text(b.content,b.compressed,b.content_hash) AS text
       FROM evidence e JOIN source_blobs b USING(content_hash) WHERE e.evidence_id=? AND e.redaction_state='none'`)
+    const formatHit = hit => ({ evidenceId: hit.evidence_id, occurredAt: hit.occurred_at, snippet: hit.snippet,
+      ...(hit.matchedTerms ? { matchedTerms: hit.matchedTerms } : {}) })
     if (evidenceMessages.size) for (const hit of this.db.prepare('SELECT rowid,evidence_id,text FROM evidence_fts').iterate()) {
       const owners = evidenceMessages.get(hit.evidence_id)
       if (!owners) continue
@@ -260,7 +264,7 @@ export class SessionHistory {
         })) continue
         let matched = topic.match(hit.text)
         if (!matched) continue
-        const evidence = readTopicSource.get(hit.evidence_id)
+        const evidence = readEvidenceMetadata.get(hit.evidence_id)
         if (!evidence) continue
         const original = evidence.memory_note || evidence.memory_tags_json !== '[]' ? readOriginal.get(hit.evidence_id)?.text : hit.text
         if (original == null) continue
@@ -286,8 +290,10 @@ export class SessionHistory {
         const candidate = candidates.get(message.session_task_id)
         candidate.count++
         candidate.matches.push({ ...message, rowid: hit.rowid, snippet })
-        candidate.matches.sort(compareHits)
-        if (candidate.matches.length > 5) candidate.matches.pop()
+        if (!rankStrict) {
+          candidate.matches.sort(compareHits)
+          if (candidate.matches.length > 5) candidate.matches.pop()
+        }
       }
     }
     for (const { row, indexMatch, activity, count, matches } of candidates.values()) {
@@ -301,8 +307,7 @@ export class SessionHistory {
       if (!strict && !matchedTerms) continue
       const record = {version:row.context_version,firstActivityAt:row.first_activity_at,lastActivityAt:row.last_activity_at,extractionPending:row.context_version!==row.extracted_version,id:row.session_task_id,type:'session-task',title:row.title,content:row.goal,summary:row.summary,state:row.state,recordedAt:activity,sessionId:row.external_id,sessionTitle:row.session_title,sourceSystem:row.system,
         matchCount: fallback?.count ?? count,
-        matches: (fallback?.matches ?? matches).map(hit=>({evidenceId:hit.evidence_id,occurredAt:hit.occurred_at,snippet:hit.snippet,
-          ...(hit.matchedTerms ? { matchedTerms: hit.matchedTerms } : {})})),
+        matches: (fallback?.matches ?? (rankStrict ? [] : matches)).map(formatHit),
         score: strict ? (indexMatch ? 2 : 1) : 0,
       }
       if (strict) records.push(record)
@@ -336,6 +341,32 @@ export class SessionHistory {
     const rankedTaskIds = _rankedTaskLimit > 0 ? records.slice(0, _rankedTaskLimit).map(record => record.id) : null
     const exactRankedTaskIds = exactLabel && rankedTaskIds ? rankedTaskIds.filter(id=>exactTaskIds.has(id)) : null
     const page = records.slice(offset, offset + limit)
+    if (rankStrict && page.length) {
+      const readIndexedBody = this.db.prepare(`SELECT CASE WHEN e.memory_note IS NULL OR e.memory_note='' THEN
+          CASE WHEN e.memory_tags_json='[]' THEN f.text END END AS text
+        FROM evidence_fts f JOIN evidence e ON e.evidence_id=f.evidence_id WHERE f.rowid=? AND e.redaction_state='none'`)
+      const ranks = new Map()
+      const scoreHit = hit => {
+        if (!ranks.has(hit.rowid)) {
+          const indexed = readIndexedBody.get(hit.rowid)
+          const original = indexed ? indexed.text ?? readOriginal.get(hit.evidence_id)?.text : null
+          ranks.set(hit.rowid, rankStrict(original ?? ''))
+        }
+        return ranks.get(hit.rowid)
+      }
+      const compareStrictHits = (a, b) => {
+        const left = scoreHit(a), right = scoreHit(b)
+        return Number(right.literal) - Number(left.literal) || right.coverage - left.coverage ||
+          (left.width === right.width ? 0 : left.width - right.width) || compareHits(a, b)
+      }
+      // Only rank messages that compete for preview slots on this page.
+      for (const record of page) {
+        if (record.matchMode) continue
+        const hits = candidates.get(record.id).matches
+        hits.sort(hits.length > 5 ? compareStrictHits : compareHits)
+        record.matches = hits.slice(0, 5).map(formatHit)
+      }
+    }
     if (_matchPreviews && evidenceMessages.size) {
       const previews = new Map()
       for (const { matches } of page) for (const hit of matches) {
