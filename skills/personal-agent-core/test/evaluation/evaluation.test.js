@@ -43,12 +43,12 @@ test('fixture preserves production candidate, expiry and archived-source retriev
       const observed = observedIds('memory', value, fixture)
       assert.deepEqual(observed, { taskIds: ['task'], evidenceIds: ['message'], memoryIds: ['current'] })
       assert.equal(value.sessionTasks[0].sourceSystem, 'codex')
-      assert.equal((await fixture.service.operate({ action: 'memory_search', query: 'Pending' })).memories.length, 0)
+      assert.equal((await fixture.service.operate({ action: 'memory_search', query: 'Pending', includeHistory: false })).memories.length, 0)
       const db = fixture.service.database.db
       const candidate = db.prepare("SELECT memory_id AS id FROM memory_records WHERE memory_state='candidate'").get()
       const entity = fixture.service.memory.ensureEntity({ name: 'Pending', type: 'project',
         evidenceId: fixture.maps.messages.get('message'), quote: 'Pending' })
-      const search = () => fixture.service.operate({ action: 'memory_search', query: 'Pending' })
+      const search = () => fixture.service.operate({ action: 'memory_search', query: 'Pending', includeHistory: false })
       assert.deepEqual((await search()).entities, [])
       const shortlist = await fixture.service.manageMemory({ action: 'list', type: 'candidates' })
       assert.deepEqual(shortlist.records.map(row => row.id).sort(), [candidate.id, entity.id].sort())
@@ -69,7 +69,7 @@ test('fixture preserves production candidate, expiry and archived-source retriev
       fixture.service.updateRuntimeSettings({ memorySearchIncludeCandidates: false })
       assert.deepEqual((await search()).memories, [])
       assert.deepEqual((await search()).entities, [])
-      assert.equal((await fixture.service.operate({ action: 'memory_search', query: 'Expired' })).memories.length, 0)
+      assert.equal((await fixture.service.operate({ action: 'memory_search', query: 'Expired', includeHistory: false })).memories.length, 0)
       assert.match((await fixture.service.operate({ action: 'memory_get', evidenceId: fixture.maps.messages.get('message') })).content, /SQLite/)
     } finally { await fixture.close() }
   }

@@ -164,6 +164,11 @@ function historyPhrase(phrase) {
 
 /** Compile evidence matching and per-task relevance for execution discovery. */
 export function compileHistorySearch(query, names = []) {
+  return compileLexicalSearch(query, names, historyTopicTerms(normalizeTaskLabel(query), completeSearchTerms(query)))
+}
+
+/** Compile strong words and parent-weighted fragments without selecting a business admission policy. */
+export function compileLexicalSearch(query, names = [], topics = []) {
   const normalizedQuery = normalizeTaskLabel(query)
   const fullTerms = completeSearchTerms(normalizedQuery)
   const labels = [...new Set(names.map(normalizeTaskLabel))]
@@ -182,7 +187,6 @@ export function compileHistorySearch(query, names = []) {
       fragments.set(fragment, parents)
     }
   }
-  const topics = historyTopicTerms(normalizedQuery, fullTerms)
   for (const term of topics) {
     if (!complete.includes(term) && !fragments.has(term)) {
       fragments.set(term, [{ term: null, weight: 1 / topics.length }])
@@ -200,6 +204,7 @@ export function compileHistorySearch(query, names = []) {
   }))
   const strict = compileSearchTermGroups([searchTerms(query)])
   return {
+    fullTerms, fragments, topics, weakTerms,
     match(text) {
       const value = normalizeSearchText(text)
       let matched

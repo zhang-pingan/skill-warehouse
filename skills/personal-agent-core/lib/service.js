@@ -2249,10 +2249,14 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
           sourceSystem: args.sourceSystem ?? null, entityId: args.entityId ?? null, from: args.from ?? null, to: args.to ?? null, asOf: args.asOf ?? null,
           ...(args.projectId == null ? {} : { projectId: args.projectId }) }
         const result = await this.readQuery('search', { query: args.query, limit: args.limit, offset: args.offset ?? 0, memoryOffset: args.memoryOffset, ...filters }, { signal })
-        const experienceMatch = result.sessionTasks.find(item => item.matchMode) ?? result.experiences.find(item => item.matchMode)
-        const match = experienceMatch ? { mode: experienceMatch.matchMode, matchedTerms: experienceMatch.matchedTerms,
-          minimumTermMatches: experienceMatch.minimumTermMatches } : { mode: 'lexical' }
-        const retrieval = retrievalInfo(args.query, ['memories','entities','relations','experiences','tasks','sessionTasks'].some(lane => result[lane].length), filters, match)
+        const retrieval = retrievalInfo(args.query, ['memories','entities','relations','experiences','tasks','sessionTasks'].some(lane => result[lane].length), filters, { mode: 'per-result' })
+        retrieval.groups = {
+          memories: { ...result.memoryRetrieval, returned: result.memoryPage.returned, remaining: result.memoryPage.remaining,
+            linkedRecall: result.memoryPage.linkedRecall },
+          history: { included: filters.includeHistory, returnedTasks: result.sessionTasks.length, returnedRawMessages: result.experiences.length,
+            hasMore: result.historyPage.hasMore },
+        }
+        retrieval.guidance = 'Match explanations distinguish memory text, supporting quotations and historical tasks. Related memories are leads, not user confirmation. Read memory_get with memoryId for details, or sessionTaskId plus evidenceId from association for original evidence. Continue memories with memoryPage.nextOffset as memoryOffset; history uses its own offset. Keep the same query and filters. An unknown remaining group is not empty; incomplete historical processing limits absence claims.'
         if (filters.includeCandidates) retrieval.guidance += ' Candidate memories and entities are unconfirmed. Where memories conflict within the same scope, prefer applicable user-stated or confirmed memories to candidates.'
         if (filters.projectId) retrieval.guidance = 'Keep this projectId in follow-up searches and memory_get calls for this request. ' + retrieval.guidance
         return { ...result, retrieval }

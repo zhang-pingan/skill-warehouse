@@ -24,16 +24,20 @@ function setup(config = {}) {
   return { ...f, service, memory, source, record }
 }
 
-test('memory recall requires all complete query terms and keeps retired records excluded even with candidates enabled', () => {
+test('memory recall ranks stronger coverage first and keeps retired records excluded even with candidates enabled', () => {
   const f = setup()
   try {
-    f.record('Atlas uses Redis.')
-    f.record('A different application uses SQLite.')
+    const projectOnly = f.record('Atlas uses Redis.')
+    const topicOnly = f.record('A different application uses SQLite.')
     const correct = f.record('Atlas uses SQLite.')
-    assert.deepEqual(f.memory.search('Atlas SQLite').memories.map(row => row.id), [correct.id])
+    const results = f.memory.search('Atlas SQLite').memories
+    assert.equal(results[0].id, correct.id)
+    assert.deepEqual(results.slice(1).map(row => row.id).sort(), [projectOnly.id, topicOnly.id].sort())
     assert.deepEqual(f.memory.search('Atla').memories, [])
     f.memory.retract(correct.id)
-    assert.deepEqual(f.memory.search('Atlas SQLite', { includeCandidates: true }).memories, [])
+    const surviving = f.memory.search('Atlas SQLite', { includeCandidates: true }).memories
+    assert.deepEqual(surviving.map(row => row.id).sort(), [projectOnly.id, topicOnly.id].sort())
+    assert(surviving.every(row => row.id !== correct.id))
   } finally { f.close() }
 })
 
@@ -168,7 +172,7 @@ test('a restored relationship is a candidate and shared relationships keep eligi
     memory.confirm(confirmed.id, original.evidenceId)
     ledger.clock = () => Date.parse('2026-11-14T12:00:00Z')
     const newer = f.record('Atlas uses SQLite for reports.', { entityId: from.id, predicate: 'uses', object: { entityId: to.id }, state: 'candidate', createdBy: 'model' })
-    assert.deepEqual(memory.search('Atlas', { includeCandidates: true }).memories.map(row => row.id), [confirmed.id, newer.id])
+    assert.deepEqual(memory.search('Atlas', { includeCandidates: true }).memories.map(row => row.id), [newer.id, confirmed.id])
     assert.equal(relation().memoryId, confirmed.id)
     assert.equal(relation().state, 'confirmed')
     assert.equal(relation().source.evidenceId, relation().evidenceId)

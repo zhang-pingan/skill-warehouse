@@ -198,7 +198,7 @@ export class SessionHistory {
     for (const [id,assignment] of nextAssignments) assignments.set(id,assignment)
     return { messages: messages.length, tasks: tasks.size }
   }
-  list({ query='', rawSearch=false, rawWithinRange=false, sourceSystem=null, sessionId=null, from=null, to=null, entityId=null, state=null, projectId=null, taskId=null, sort='relevance', limit=50, offset=0, _window=0, _executionNames=[], _projectCoverage=false, _matchPreviews=false, _includeMatchedIds=false }={}) {
+  list({ query='', rawSearch=false, rawWithinRange=false, sourceSystem=null, sessionId=null, from=null, to=null, entityId=null, state=null, projectId=null, taskId=null, sort='relevance', limit=50, offset=0, _window=0, _executionNames=[], _projectCoverage=false, _matchPreviews=false, _includeMatchedIds=false, _matchedTasks=false }={}) {
     const hasQuery = String(query ?? '').trim().length > 0
     const search = hasQuery ? compileHistorySearch(query, _executionNames ?? []) : null
     const previewTerms = search ? searchTerms(query) : []
@@ -350,7 +350,7 @@ export class SessionHistory {
       scopeTotal: rows.length,
       ...(page.length < limit ? { matchedIds: records.map(record => record.id) } : {}),
     } : {}
-    return { records: page, ...discoveryCoverage, total: records.length, hasMore: records.length > offset + limit,
+    return { records: page, ...discoveryCoverage, ...(_matchedTasks ? { matchedTasks: records.map((record, index) => ({ id: record.id, title: record.title, rank: index + 1, matchedTerms: record.matchedTerms })) } : {}), total: records.length, hasMore: records.length > offset + limit,
       supplementary, supplementaryTotal, supplementaryHasMore: supplementaryTotal > offset + limit,
       range: { from, to, sourceSystem, sessionId, rawSearch, rawWithinRange, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
       coverage: this.coverage(_projectCoverage ? projectId : null) }
