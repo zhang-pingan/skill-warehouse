@@ -1,6 +1,6 @@
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { nowIso, sha256, stableId } from './ids.js'
-import { searchTerms, matchesSearchTerms, compileSearchTermGroups, compileHistoryTopicMatch, compileHistoryMatchRank, compileHistoryPreviewPhrase, compileExecutionSearch, historyMatchPreview } from './fts.js'
+import { searchTerms, compileHistoryMatchRank, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview } from './fts.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 
 /** Append a language preference only to generated background prose. */
@@ -198,13 +198,11 @@ export class SessionHistory {
     for (const [id,assignment] of nextAssignments) assignments.set(id,assignment)
     return { messages: messages.length, tasks: tasks.size }
   }
-  list({ query='', rawSearch=false, rawWithinRange=false, sourceSystem=null, sessionId=null, from=null, to=null, entityId=null, state=null, projectId=null, taskId=null, sort='relevance', limit=50, offset=0, _window=0, _executionNames=null, _projectCoverage=false, _matchPreviews=false, _topicFallback=false }={}) {
-    const executionSearch = _executionNames && compileExecutionSearch(query, _executionNames)
-    const taskTerms = [searchTerms(query)]
-    const topic = _topicFallback && rawSearch && !taskId && !executionSearch
-      ? compileHistoryTopicMatch(query, taskTerms[0]) : null
-    const rankStrict = _matchPreviews && !executionSearch ? compileHistoryMatchRank(query, taskTerms[0]) : null
-    const matchesTask = compileSearchTermGroups(taskTerms)
+  list({ query='', rawSearch=false, rawWithinRange=false, sourceSystem=null, sessionId=null, from=null, to=null, entityId=null, state=null, projectId=null, taskId=null, sort='relevance', limit=50, offset=0, _window=0, _executionNames=[], _projectCoverage=false, _matchPreviews=false, _includeMatchedIds=false }={}) {
+    const hasQuery = String(query ?? '').trim().length > 0
+    const search = hasQuery ? compileHistorySearch(query, _executionNames ?? []) : null
+    const previewTerms = search ? searchTerms(query) : []
+    const rankEvidence = _matchPreviews && search ? compileHistoryMatchRank(query, previewTerms) : null
     const clauses = ['1'], params=[]
     limit=_window||Math.min(200,Math.max(1,Number(limit)||50));offset=Math.max(0,Number(offset)||0)
     if(state){clauses.push('t.state=?');params.push(state)}
@@ -216,18 +214,14 @@ export class SessionHistory {
     if (entityId) { clauses.push('EXISTS(SELECT 1 FROM session_task_messages l JOIN history_messages m USING(message_id) JOIN memory_entity_sources e USING(evidence_id) WHERE l.session_task_id=t.session_task_id AND e.entity_id=?)');params.push(entityId) }
     const rows=this.db.prepare(`SELECT t.*,s.system,s.external_id,h.title AS session_title FROM session_tasks t JOIN session_refs s USING(session_ref_id) JOIN history_sessions h USING(session_ref_id) WHERE ${clauses.join(' AND ')} ORDER BY t.last_activity_at DESC,t.session_task_id`).all(...params)
     const records=[]
-    const fallbackRecords = []
-    const fallbackHits = new Map()
-    const needsRaw = rawSearch && taskTerms[0].length > 0
+    const needsRaw = rawSearch && previewTerms.length > 0
     const candidates = new Map()
     for (const row of rows) {
-      const details = [row.title,row.goal,row.summary].join(' ')
-      const indexMatch = !executionSearch && (!query || matchesTask(details))
-      if (indexMatch || needsRaw || executionSearch) {
-        const candidate = { row, indexMatch, activity: null, count: 0, matches: [] }
-        if (executionSearch) candidate.terms = new Set(executionSearch.match(details))
-        candidates.set(row.session_task_id, candidate)
-      }
+      const details = [row.title, row.goal, row.summary].join(' ')
+      const metadataTerms = search?.match(details) ?? []
+      const terms = new Set(metadataTerms)
+      if (search && !needsRaw && !terms.size) continue
+      candidates.set(row.session_task_id, { row, terms, metadataTerms, activity: null, count: 0, matches: [] })
     }
     const candidateIds = JSON.stringify([...candidates.keys()])
     const evidenceMessages = new Map()
@@ -249,108 +243,62 @@ export class SessionHistory {
     }
     // Use SQLite BINARY message-ID order and FTS rowid to break evidence ties.
     const compareHits = (a, b) => Buffer.compare(Buffer.from(a.message_id), Buffer.from(b.message_id)) || a.rowid - b.rowid
-    const readEvidenceMetadata = topic && this.db.prepare(`SELECT e.memory_note,e.memory_tags_json
-      FROM evidence e WHERE e.evidence_id=? AND e.redaction_state='none'`)
-    const readOriginal = (topic || _matchPreviews || executionSearch) && this.db.prepare(`SELECT source_text(b.content,b.compressed,b.content_hash) AS text
+    const readOriginal = needsRaw && this.db.prepare(`SELECT source_text(b.content,b.compressed,b.content_hash) AS text
       FROM evidence e JOIN source_blobs b USING(content_hash) WHERE e.evidence_id=? AND e.redaction_state='none'`)
-    const indexedExceptions = executionSearch && new Map(this.db.prepare(`SELECT evidence_id,redaction_state
+    const indexedExceptions = needsRaw ? new Map(this.db.prepare(`SELECT evidence_id,redaction_state
       FROM evidence WHERE redaction_state<>'none' OR COALESCE(memory_note,'')<>'' OR memory_tags_json<>'[]'`).all()
-      .map(row => [row.evidence_id, row.redaction_state]))
-    const formatHit = hit => ({ evidenceId: hit.evidence_id, occurredAt: hit.occurred_at, snippet: hit.snippet,
-      ...(hit.matchedTerms ? { matchedTerms: hit.matchedTerms } : {}) })
+      .map(row => [row.evidence_id, row.redaction_state])) : new Map()
     if (evidenceMessages.size) for (const hit of this.db.prepare('SELECT rowid,evidence_id,text FROM evidence_fts').iterate()) {
       const owners = evidenceMessages.get(hit.evidence_id)
       if (!owners) continue
-      if (executionSearch) {
-        let matched = executionSearch.match(hit.text)
-        if (!matched) continue
-        const exception = indexedExceptions.get(hit.evidence_id)
-        if (exception === 'none') matched = executionSearch.match(readOriginal.get(hit.evidence_id)?.text)
-        else if (exception !== undefined) continue
-        if (!matched) continue
-        for (const message of owners) {
-          const owner = candidates.get(message.session_task_id)
-          owner.count++
-          const newEvidence = matched.some(term => !owner.terms.has(term))
-          for (const term of matched) owner.terms.add(term)
-          if (newEvidence || owner.matches.length === 0) {
-            owner.matches.push({ ...message, rowid: hit.rowid, matchedTerms: matched })
-          }
-        }
-        continue
-      }
-      if (!matchesTask(hit.text)) {
-        if (!topic || owners.every(message => {
-          const owner = candidates.get(message.session_task_id)
-          return owner.indexMatch || owner.count > 0
-        })) continue
-        let matched = topic.match(hit.text)
-        if (!matched) continue
-        const evidence = readEvidenceMetadata.get(hit.evidence_id)
-        if (!evidence) continue
-        const original = evidence.memory_note || evidence.memory_tags_json !== '[]' ? readOriginal.get(hit.evidence_id)?.text : hit.text
-        if (original == null) continue
-        if (original !== hit.text) matched = topic.match(original)
-        if (!matched) continue
-        for (const message of owners) {
-          const owner = candidates.get(message.session_task_id)
-          if (owner.indexMatch || owner.count) continue
-          let fallback = fallbackHits.get(message.session_task_id)
-          if (!fallback) {
-            fallback = { count: 0, matches: [] }
-            fallbackHits.set(message.session_task_id, fallback)
-          }
-          fallback.count++
-          fallback.matches.push({ ...message, rowid: hit.rowid, matchedTerms: matched, snippet: _matchPreviews ? null : original.slice(0, 240) })
-          fallback.matches.sort((a, b) => b.matchedTerms.length - a.matchedTerms.length || compareHits(a, b))
-          if (fallback.matches.length > 5) fallback.matches.pop()
-        }
-        continue
-      }
-      const snippet = _matchPreviews ? null : hit.text.slice(0, 240)
+      const exception = indexedExceptions.get(hit.evidence_id)
+      if (exception !== undefined && exception !== 'none') continue
+      let matched = search.match(hit.text)
+      if (!matched) continue
+      const original = exception === 'none' ? readOriginal.get(hit.evidence_id)?.text : hit.text
+      if (exception === 'none') matched = search.match(original)
+      if (!matched) continue
+
       for (const message of owners) {
-        const candidate = candidates.get(message.session_task_id)
-        candidate.count++
-        candidate.matches.push({ ...message, rowid: hit.rowid, snippet })
-        if (!rankStrict) {
-          candidate.matches.sort(compareHits)
-          if (candidate.matches.length > 5) candidate.matches.pop()
+        const owner = candidates.get(message.session_task_id)
+        owner.count++
+        const keep = !_includeMatchedIds || owner.matches.length === 0 || matched.some(term => !owner.terms.has(term))
+        for (const term of matched) owner.terms.add(term)
+        if (!keep) continue
+        message.rowid = hit.rowid
+        message.matchedTerms = matched
+        message.text = original
+        owner.matches.push(message)
+        if (!_matchPreviews && !_includeMatchedIds) {
+          owner.matches.sort(compareHits)
+          if (owner.matches.length > 5) owner.matches.pop()
         }
       }
     }
     const taskRanks = new Map()
-    for (const { row, indexMatch, activity, count, matches, terms } of candidates.values()) {
-      if (executionSearch) {
-        taskRanks.set(row.session_task_id, executionSearch.rank(row, terms))
-        records.push({ id: row.session_task_id, recordedAt: row.last_activity_at, matches, matchedTerms: [...terms] })
-        continue
-      }
-      const strict = indexMatch || count > 0
-      const fallback = strict ? null : fallbackHits.get(row.session_task_id)
-      let matchedTerms = fallback?.matches[0].matchedTerms
-      if (topic && !strict) for (const text of [row.title, row.goal, row.summary]) {
-        const matched = topic.match(text)
-        if (matched && matched.length > (matchedTerms?.length ?? 0)) matchedTerms = matched
-      }
-      if (!strict && !matchedTerms) continue
-      const record = {version:row.context_version,firstActivityAt:row.first_activity_at,lastActivityAt:row.last_activity_at,extractionPending:row.context_version!==row.extracted_version,id:row.session_task_id,type:'session-task',title:row.title,content:row.goal,summary:row.summary,state:row.state,recordedAt:activity,sessionId:row.external_id,sessionTitle:row.session_title,sourceSystem:row.system,
-        matchCount: fallback?.count ?? count,
-        matches: (fallback?.matches ?? (rankStrict ? [] : matches)).map(formatHit),
-        score: strict ? (indexMatch ? 2 : 1) : 0,
-      }
-      if (strict) records.push(record)
-      else fallbackRecords.push({ ...record, matchMode: 'topic-fallback', matchedTerms, minimumTermMatches: topic.minimum })
+    for (const { row, activity, count, terms, metadataTerms } of candidates.values()) {
+      const rank = search?.rank(row, terms, metadataTerms)
+      const fullMatch = rank && (rank.explicitCount || rank.supplementalCount)
+      const weakMatch = rank && search.minimum !== null && rank.weakCount >= search.minimum
+      if (search && !fullMatch && !weakMatch) continue
+      if (rank) taskRanks.set(row.session_task_id, rank)
+      records.push({version:row.context_version,firstActivityAt:row.first_activity_at,lastActivityAt:row.last_activity_at,extractionPending:row.context_version!==row.extracted_version,id:row.session_task_id,type:'session-task',title:row.title,content:row.goal,summary:row.summary,state:row.state,recordedAt:activity,sessionId:row.external_id,sessionTitle:row.session_title,sourceSystem:row.system,
+        matchCount: count, matches: [], score: rank?.explicitCount ?? 0,
+        ...(search ? { matchedTerms: [...terms] } : {}),
+        ...(weakMatch && !fullMatch ? { matchMode: 'topic-fallback', minimumTermMatches: search.minimum } : {}),
+      })
     }
-    const compareRecent = (a,b) => String(b.recordedAt??'').localeCompare(String(a.recordedAt??'')) || a.id.localeCompare(b.id)
-    if (executionSearch) records.sort((a, b) => {
+    const compareRecent = (a, b) => {
+      const first = from || to ? a.recordedAt : a.lastActivityAt
+      const second = from || to ? b.recordedAt : b.lastActivityAt
+      return String(second ?? '').localeCompare(String(first ?? '')) || a.id.localeCompare(b.id)
+    }
+    records.sort(search && sort !== 'recent' ? (a, b) => {
       const first = taskRanks.get(a.id)
       const second = taskRanks.get(b.id)
       return second.explicitCount - first.explicitCount || second.exact - first.exact ||
-        second.supplementalCount - first.supplementalCount || second.fragmentScore - first.fragmentScore || compareRecent(a, b)
-    })
-    else records.sort((a,b)=>(sort==='recent'?0:b.score-a.score) || compareRecent(a,b))
-    fallbackRecords.sort((a,b) => (sort === 'recent' ? 0 : b.matchedTerms.length - a.matchedTerms.length) || compareRecent(a,b))
-    for (const record of fallbackRecords) records.push(record)
+        second.supplementalCount - first.supplementalCount || second.metadataCount - first.metadataCount || second.fragmentScore - first.fragmentScore || compareRecent(a, b)
+    } : compareRecent)
     const rawClauses=["m.ownership IN ('unprocessed','unresolved','no-task')"],rawParams=[]
     if(sourceSystem){rawClauses.push('s.system=?');rawParams.push(sourceSystem)}
     if(sessionId){rawClauses.push('(s.external_id=? OR s.session_ref_id=?)');rawParams.push(sessionId,sessionId)}
@@ -362,12 +310,12 @@ export class SessionHistory {
     let supplementaryTotal = 0
     const supplementary = []
     const pageStart = Math.trunc(offset), pageEnd = Math.trunc(offset + limit)
-    const supplementaryTerms = taskTerms[0]
+    const supplementaryTerms = previewTerms
     if (rawSearch && supplementaryTerms.length && !taskId) for (const message of this.db.prepare(`SELECT m.*,s.system,s.external_id FROM history_messages m JOIN session_refs s USING(session_ref_id) WHERE ${rawClauses.join(' AND ')} ORDER BY m.occurred_at DESC,m.message_id`).iterate(...rawParams)) {
-      const redaction = indexedExceptions && indexedExceptions.get(message.evidence_id)
+      const redaction = indexedExceptions.get(message.evidence_id)
       if (redaction && redaction !== 'none') continue
       const text = this.body(message)
-      if (executionSearch ? !executionSearch.matchesSupplementary(text) : !matchesSearchTerms(text, supplementaryTerms)) continue
+      if (!search.matchesSupplementary(text)) continue
       if (supplementaryTotal >= pageStart && supplementaryTotal < pageEnd) {
         const content = _matchPreviews ? historyMatchPreview(text, [supplementaryTerms]) : text.slice(0, 240)
         supplementary.push({id:message.message_id,type:'raw-hit',state:message.ownership,content,evidenceId:message.evidence_id,sessionId:message.external_id,sourceSystem:message.system,recordedAt:message.occurred_at})
@@ -375,52 +323,37 @@ export class SessionHistory {
       supplementaryTotal++
     }
     const page = records.slice(offset, offset + limit)
-    if (executionSearch) for (const record of page) {
-      record.matches = record.matches.slice(0, 5).map(hit => ({
-        evidenceId: hit.evidence_id, occurredAt: hit.occurred_at, matchedTerms: hit.matchedTerms,
-      }))
+    const phrase = _matchPreviews && search && compileHistoryPreviewPhrase(query)
+    const ranks = new Map()
+    const scoreHit = hit => {
+      if (!ranks.has(hit.rowid)) ranks.set(hit.rowid, rankEvidence(hit.text))
+      return ranks.get(hit.rowid)
     }
-    if (rankStrict && page.length) {
-      const readIndexedBody = this.db.prepare(`SELECT CASE WHEN e.memory_note IS NULL OR e.memory_note='' THEN
-          CASE WHEN e.memory_tags_json='[]' THEN f.text END END AS text
-        FROM evidence_fts f JOIN evidence e ON e.evidence_id=f.evidence_id WHERE f.rowid=? AND e.redaction_state='none'`)
-      const ranks = new Map()
-      const scoreHit = hit => {
-        if (!ranks.has(hit.rowid)) {
-          const indexed = readIndexedBody.get(hit.rowid)
-          const original = indexed ? indexed.text ?? readOriginal.get(hit.evidence_id)?.text : null
-          ranks.set(hit.rowid, rankStrict(original ?? ''))
+    const compareEvidence = (a, b) => {
+      const left = scoreHit(a), right = scoreHit(b)
+      return Number(right.literal) - Number(left.literal) || right.coverage - left.coverage ||
+        (left.width === right.width ? 0 : left.width - right.width) || compareHits(a, b)
+    }
+    const previews = new Map()
+    if (search) for (const record of page) {
+      const hits = candidates.get(record.id).matches
+      if (_matchPreviews) hits.sort(rankEvidence && hits.length > 5 ? compareEvidence : compareHits)
+      record.matches = hits.slice(0, 5).map(hit => {
+        if (_matchPreviews && !previews.has(hit.rowid)) {
+          previews.set(hit.rowid, historyMatchPreview(hit.text, [hit.matchedTerms], phrase))
         }
-        return ranks.get(hit.rowid)
-      }
-      const compareStrictHits = (a, b) => {
-        const left = scoreHit(a), right = scoreHit(b)
-        return Number(right.literal) - Number(left.literal) || right.coverage - left.coverage ||
-          (left.width === right.width ? 0 : left.width - right.width) || compareHits(a, b)
-      }
-      // Only rank messages that compete for preview slots on this page.
-      for (const record of page) {
-        if (record.matchMode) continue
-        const hits = candidates.get(record.id).matches
-        hits.sort(hits.length > 5 ? compareStrictHits : compareHits)
-        record.matches = hits.slice(0, 5).map(formatHit)
-      }
+        return { evidenceId: hit.evidence_id, occurredAt: hit.occurred_at, matchedTerms: hit.matchedTerms,
+          ...(_matchPreviews ? { snippet: previews.get(hit.rowid) } : { snippet: hit.text.slice(0, 240) }) }
+      })
     }
-    if (_matchPreviews && evidenceMessages.size) {
-      const previews = new Map()
-      const phrase = rankStrict && compileHistoryPreviewPhrase(query)
-      for (const { matches } of page) for (const hit of matches) {
-        const key = hit.matchedTerms ? `topic:${hit.evidenceId}` : hit.evidenceId
-        if (!previews.has(key)) {
-          const original = readOriginal.get(hit.evidenceId)?.text
-          previews.set(key, original == null ? '' : hit.matchedTerms
-            ? historyMatchPreview(original, [hit.matchedTerms])
-            : historyMatchPreview(original, taskTerms, phrase))
-        }
-        hit.snippet = previews.get(key)
-      }
-    }
-    return {records:page,total:records.length,hasMore:records.length>offset+limit,supplementary,supplementaryTotal,supplementaryHasMore:supplementaryTotal>offset+limit,range:{from,to,sourceSystem,sessionId,rawSearch,rawWithinRange,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone},coverage:this.coverage(_projectCoverage ? projectId : null)}
+    const discoveryCoverage = _includeMatchedIds ? {
+      scopeTotal: rows.length,
+      ...(page.length < limit ? { matchedIds: records.map(record => record.id) } : {}),
+    } : {}
+    return { records: page, ...discoveryCoverage, total: records.length, hasMore: records.length > offset + limit,
+      supplementary, supplementaryTotal, supplementaryHasMore: supplementaryTotal > offset + limit,
+      range: { from, to, sourceSystem, sessionId, rawSearch, rawWithinRange, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+      coverage: this.coverage(_projectCoverage ? projectId : null) }
   }
 
   get(id, {offset=0,limit=30,version=null}={}) {

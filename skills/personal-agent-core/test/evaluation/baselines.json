@@ -1,49 +1,96 @@
 {
   "sourcePath": "skills/personal-agent-core",
   "current": {
-    "id": "R-019",
-    "directory": "results/r-019-execution-search",
-    "sourceSha256": "53c3e339a718a020d56347c6af6a6d84fdd625fa9425e305fa044aa42ca6cd73",
-    "sourceState": "R-019 production source is applied in the linked plugin worktree. The source SHA-256 identifies the evaluated production files.",
-    "baseCommit": "7235da104f6e293834c2fb51cbcc130ef2154754",
-    "desktopStatus": "Desktop load and populated data reads verified on 2026-12-02.",
+    "id": "R-020",
+    "directory": "results/r-020-shared-history-search",
+    "sourceSha256": "df378ae1f4212615a40bd02b672eb3a5233d54b2f5c3cf57e92cd6c1f5eb9385",
+    "baseCommit": "59e8172f5386e2916a26882221bd9184d9b28629",
+    "sourceState": "R-020 production source is applied in the linked plugin checkout.",
+    "desktopStatus": "Desktop load and populated memory data verified on 2026-12-02.",
     "role": "Default source comparison for subsequent retrieval experiments",
     "control": {
-      "id": "R-017",
-      "directory": "results/r-017-mixed-script-tokenization",
-      "sourceCommit": "7a9c42fd4eb8856ea213b4d236d66e422fb71437",
-      "sourceSha256": "3b34dfe4dc9bc5a3d3be467d1bd5eb9e30f132680d38e3ed58791d19a0317d96",
-      "sourceState": "R-017 production source changes are applied and committed in the linked plugin worktree.",
-      "desktopStatus": "R-017 was verified in the desktop profile on 2026-12-01. The process started after the R-017 source commit, and the memory system and background status displayed populated data.",
+      "id": "R-019",
+      "directory": "results/r-019-execution-search",
+      "sourceSha256": "53c3e339a718a020d56347c6af6a6d84fdd625fa9425e305fa044aa42ca6cd73",
+      "sourceState": "R-019 production source is applied in the linked plugin worktree. The source SHA-256 identifies the evaluated production files.",
+      "baseCommit": "7235da104f6e293834c2fb51cbcc130ef2154754",
+      "desktopStatus": "Desktop load and populated data reads verified on 2026-12-02.",
       "control": {
-        "id": "R-016",
-        "directory": "results/r-016-evidence-context",
-        "sourceCommit": "236d137ff9731a0eccce34fffb851365e332f048",
-        "sourceSha256": "b0f2811854382d32468c7a01ecc4d1f64a5b907d200df254d051764ad184fdc3"
+        "id": "R-017",
+        "directory": "results/r-017-mixed-script-tokenization",
+        "sourceCommit": "7a9c42fd4eb8856ea213b4d236d66e422fb71437",
+        "sourceSha256": "3b34dfe4dc9bc5a3d3be467d1bd5eb9e30f132680d38e3ed58791d19a0317d96",
+        "sourceState": "R-017 production source changes are applied and committed in the linked plugin worktree.",
+        "desktopStatus": "R-017 was verified in the desktop profile on 2026-12-01. The process started after the R-017 source commit, and the memory system and background status displayed populated data.",
+        "control": {
+          "id": "R-016",
+          "directory": "results/r-016-evidence-context",
+          "sourceCommit": "236d137ff9731a0eccce34fffb851365e332f048",
+          "sourceSha256": "b0f2811854382d32468c7a01ecc4d1f64a5b907d200df254d051764ad184fdc3"
+        },
+        "measurements": {
+          "mixedScriptRetrieval": {
+            "pairedReplay": "final-paired-replay.json",
+            "fixedSuiteComparison": "final-suite-comparison.json",
+            "scaleSummary": "performance-candidate-optimized/summary.json",
+            "modelDiagnostic": "model-candidate-final/model-comparison.json",
+            "appliedCheck": "applied-check.log",
+            "excludedAttempts": "attempts.json",
+            "desktopLoad": "desktop-load.json"
+          },
+          "sourceChanges": [
+            "lib/fts.js",
+            "test/fts-mixed-script.test.js"
+          ]
+        },
+        "artifactHashes": {
+          "final-paired-replay.json": "7ef9755ff1efeba6e90b7bd34d72fdf7afd1724a1821cf9c2531c5d150f9283d",
+          "final-suite-comparison.json": "46554693755422e685533eb0bc9ba5a1e007cfb86635b55bcdaf946271ade440",
+          "performance-candidate-optimized/summary.json": "ad34de4cf97fe18f03f2a6210e8715ecadfd7512cea49497179e6ce01c558a05",
+          "model-candidate-final/model-comparison.json": "d51106dc27fe26ba55bb000ad0210bbdb9af55066d83d4c87821005027553769",
+          "applied-check.log": "0238121553f673d0ce4c649ede0c226264c78b420c69905add894d419b31b62a",
+          "attempts.json": "e5410c6b13ec0891db0c8e7b540c4c94601ac25f37aa6129bdd0749358252152",
+          "desktop-load.json": "1ccd3076158175940da2cf20929d398136fec1c43d80c98f8a1d631eed0ae07d"
+        },
+        "retestOnCurrentSourceWhenRelevant": [
+          "model answer and citation quality",
+          "full autonomous execution",
+          "lifecycle",
+          "general large-data and startup performance"
+        ]
       },
       "measurements": {
-        "mixedScriptRetrieval": {
-          "pairedReplay": "final-paired-replay.json",
-          "fixedSuiteComparison": "final-suite-comparison.json",
-          "scaleSummary": "performance-candidate-optimized/summary.json",
-          "modelDiagnostic": "model-candidate-final/model-comparison.json",
+        "executionDiscovery": {
+          "pairedReplay": "final/paired-summary.json",
+          "sampleManifest": "final/paired-manifest.json",
+          "fixedSuiteComparison": "final/fixed-suite-comparison.json",
+          "scaleSummary": "final/scale-summary.json",
+          "registeredTools": "final/registered-tools.json",
+          "nativeRoutePreview": "final/native-smoke.log",
+          "nativeExit": "final/native-smoke-exit.json",
           "appliedCheck": "applied-check.log",
-          "excludedAttempts": "attempts.json",
           "desktopLoad": "desktop-load.json"
         },
         "sourceChanges": [
+          "index.js",
+          "lib/assistant-context.js",
+          "lib/execution-discovery.js",
+          "lib/execution-flow.js",
           "lib/fts.js",
-          "test/fts-mixed-script.test.js"
+          "lib/service.js",
+          "lib/session-history.js"
         ]
       },
       "artifactHashes": {
-        "final-paired-replay.json": "7ef9755ff1efeba6e90b7bd34d72fdf7afd1724a1821cf9c2531c5d150f9283d",
-        "final-suite-comparison.json": "46554693755422e685533eb0bc9ba5a1e007cfb86635b55bcdaf946271ade440",
-        "performance-candidate-optimized/summary.json": "ad34de4cf97fe18f03f2a6210e8715ecadfd7512cea49497179e6ce01c558a05",
-        "model-candidate-final/model-comparison.json": "d51106dc27fe26ba55bb000ad0210bbdb9af55066d83d4c87821005027553769",
-        "applied-check.log": "0238121553f673d0ce4c649ede0c226264c78b420c69905add894d419b31b62a",
-        "attempts.json": "e5410c6b13ec0891db0c8e7b540c4c94601ac25f37aa6129bdd0749358252152",
-        "desktop-load.json": "1ccd3076158175940da2cf20929d398136fec1c43d80c98f8a1d631eed0ae07d"
+        "final/paired-summary.json": "24a6a484acc33cb4844c3a07db75e5d73d54124020477bb64f7441410a9dcd3f",
+        "final/paired-manifest.json": "98d1be5ef72bda1e245804a8980ea83b5e25ec4c3fb8e8dfa09978e10168af85",
+        "final/fixed-suite-comparison.json": "db61a7c06e97b7af1be839c80d40f1a69bf8eee96d0ed13ace130b81f85c513a",
+        "final/scale-summary.json": "4f62d638bcd08bcb52a7a7a9526665e07d4f74a356f09db94af1df6d739c6118",
+        "final/registered-tools.json": "c449b910137cf9176e734342dd2123c92f3db8fc26601e5a6a9bba566e251998",
+        "final/native-smoke.log": "df4cfcfb05a322fa4d7a567bd7d52c820cf97399a66119b335a5fe3e8cd3b2f6",
+        "final/native-smoke-exit.json": "89194783a9fae0f6e7e134229cda1f4af9096ce7221d3eb6f43373e9899186c8",
+        "applied-check.log": "10a5c982e50d1ea307c9bae3826b53532d9af0602f47b385b552661b99b3cbe1",
+        "desktop-load.json": "b2bd7a1c075e549f5ecf73489dd90870002bece583556f31d5ef241cdc4cff0a"
       },
       "retestOnCurrentSourceWhenRelevant": [
         "model answer and citation quality",
@@ -53,37 +100,30 @@
       ]
     },
     "measurements": {
-      "executionDiscovery": {
-        "pairedReplay": "final/paired-summary.json",
-        "sampleManifest": "final/paired-manifest.json",
-        "fixedSuiteComparison": "final/fixed-suite-comparison.json",
-        "scaleSummary": "final/scale-summary.json",
-        "registeredTools": "final/registered-tools.json",
-        "nativeRoutePreview": "final/native-smoke.log",
-        "nativeExit": "final/native-smoke-exit.json",
+      "sharedHistoryAndMemorySearch": {
+        "historyStage": "history-summary.json",
+        "memoryRankingStage": "ranking-summary.json",
+        "combined": "verified-summary.json",
+        "sampleManifest": "verified-manifest.json",
+        "fixedSuiteComparison": "fixed-comparison-verified.json",
+        "fixedSuiteManifest": "fixed-verified/manifest.json",
+        "scaleSummary": "scale-streaming/scale-summary.json",
+        "registeredTools": "registered-verified/registered-tools.json",
         "appliedCheck": "applied-check.log",
         "desktopLoad": "desktop-load.json"
-      },
-      "sourceChanges": [
-        "index.js",
-        "lib/assistant-context.js",
-        "lib/execution-discovery.js",
-        "lib/execution-flow.js",
-        "lib/fts.js",
-        "lib/service.js",
-        "lib/session-history.js"
-      ]
+      }
     },
     "artifactHashes": {
-      "final/paired-summary.json": "24a6a484acc33cb4844c3a07db75e5d73d54124020477bb64f7441410a9dcd3f",
-      "final/paired-manifest.json": "98d1be5ef72bda1e245804a8980ea83b5e25ec4c3fb8e8dfa09978e10168af85",
-      "final/fixed-suite-comparison.json": "db61a7c06e97b7af1be839c80d40f1a69bf8eee96d0ed13ace130b81f85c513a",
-      "final/scale-summary.json": "4f62d638bcd08bcb52a7a7a9526665e07d4f74a356f09db94af1df6d739c6118",
-      "final/registered-tools.json": "c449b910137cf9176e734342dd2123c92f3db8fc26601e5a6a9bba566e251998",
-      "final/native-smoke.log": "df4cfcfb05a322fa4d7a567bd7d52c820cf97399a66119b335a5fe3e8cd3b2f6",
-      "final/native-smoke-exit.json": "89194783a9fae0f6e7e134229cda1f4af9096ce7221d3eb6f43373e9899186c8",
-      "applied-check.log": "10a5c982e50d1ea307c9bae3826b53532d9af0602f47b385b552661b99b3cbe1",
-      "desktop-load.json": "b2bd7a1c075e549f5ecf73489dd90870002bece583556f31d5ef241cdc4cff0a"
+      "history-summary.json": "75b1ae2ffecbe155292528a6ae4c6f95b8780e47a5ccb1efa8b527bde5067af4",
+      "ranking-summary.json": "e11874d9ca2afde24cb3cf474f03f4ec9da2838ca596e8635527072c287fb31c",
+      "verified-summary.json": "1fcb0a2e0812478a26970b82df7431b99252a1dd404fe352ff61837ab5f8ad94",
+      "verified-manifest.json": "54a54818e885a52d9d23debd6a97b133918caf237ef98ad9642543de9dbeae6a",
+      "fixed-comparison-verified.json": "9b78299890c31f3631aa4add67aac507caef260cddf0d624f66cb98d949fd241",
+      "fixed-verified/manifest.json": "4071ac79864988beee60f5678870caf7d24d665466547c25762fed11691d1cf4",
+      "scale-streaming/scale-summary.json": "12686a2d3ed1e32fb670644a9f09824f397bc5327b59bd2d0bbd44bb3b924403",
+      "registered-verified/registered-tools.json": "6fdc1dcc2c39724593d7e77c45c36b27a2bc0cf829ad8276a4459a5b2fc2ea6f",
+      "applied-check.log": "6a9b15cfa5149e7baa2cde51a29d294494d6867a2c24c7b82cbb7cdcdb95eba0",
+      "desktop-load.json": "ced68706bf1d978d1b8ef897d3a46def31b5b776a485bc6710ecc019d314731d"
     },
     "retestOnCurrentSourceWhenRelevant": [
       "model answer and citation quality",

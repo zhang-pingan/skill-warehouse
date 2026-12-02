@@ -14,7 +14,7 @@ test('history scans FTS once, preserves shared-message counts and ordered bounde
     const expected=db.prepare("SELECT evidence_id FROM history_messages WHERE message_id LIKE 'shared-%' ORDER BY message_id LIMIT 5").all().map(r=>r.evidence_id)
     assert.deepEqual(rows[0].matches.map(r=>r.evidenceId),expected)
     assert.equal(statements.filter(sql=>sql.includes('evidence_fts')).length,1)
-    assert.equal(statements.filter(sql=>!sql.startsWith('SELECT source_text(')).length,8)
+    assert.equal(statements.filter(sql=>!sql.startsWith('SELECT source_text(')).length,9)
     assert.equal(page.supplementaryTotal,18)
     const pending=h.list({query:'orchid',rawSearch:true,offset:5,limit:4})
     assert.deepEqual(pending.supplementary.map(r=>r.id),['pending-05','pending-06','pending-07','pending-08'])

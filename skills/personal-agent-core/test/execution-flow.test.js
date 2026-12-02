@@ -220,6 +220,9 @@ test('two named alternatives can require clarification below the continuation th
         { name: '费用币种规则', candidateIds: [aId] }, { name: '工时台账规则', candidateIds: [bId] },
       ])
       assert.ok(input.candidates.every(row => row.candidateId !== other.session_task_id))
+      assert.ok(input.candidates.filter(row => [aId, bId].includes(row.candidateId)).every(row => !row.isFallback))
+      const fallback = input.candidates.find(row => row.candidateId === unrelated.session_task_id)
+      if (fallback) assert.equal(fallback.isFallback, true)
       return { sessionId: 'fixture-analysis', value: { taskSelection, candidates: input.candidates.map(({ candidateId }) => ({
         candidateId, compatible: assessments.has(candidateId), confidence: assessments.get(candidateId) ?? 0.1, reason: 'Fixture',
       })) } }

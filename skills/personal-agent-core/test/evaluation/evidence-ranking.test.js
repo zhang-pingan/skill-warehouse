@@ -46,7 +46,7 @@ for (const coldBodies of [false, true]) test(`strict evidence preview ranking us
     for (const action of ['search_history', 'memory_search']) {
       const result = await service.operate({ action, query })
       const records = result.results ?? result.sessionTasks
-      assert.equal(records[0].matchCount, texts.length)
+      assert.equal(records[0].matchCount, texts.length - 1)
       assert.deepEqual(records[0].matches.map(match => match.evidenceId),
         [6, 2, 3, 1, 0].map(index => maps.messages.get('message-' + index)))
       const { evidenceId, snippet } = records[0].matches[0]

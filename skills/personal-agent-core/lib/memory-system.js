@@ -3,7 +3,7 @@ import { backgroundLanguage } from './session-history.js'
 import { extractionInputs } from './memory-extraction-input.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 import { cleanText, nowIso, parseJson, sha256, stableId } from './ids.js'
-import { searchTerms, matchedSearchTerms, matchesSearchTerms } from './fts.js'
+import { completeSearchTerms, compileHistoryMatchRank, searchTerms, matchedSearchTerms, matchesSearchTerms } from './fts.js'
 import { refreshMemorySearchIndex } from './memory-search-index.js'
 import { MemoryProjectScope, containsOnlyProjectQuotes, evidenceProject } from './memory-project-scope.js'
 import { readEvidenceContext } from './evidence-context.js'
@@ -433,7 +433,7 @@ export class MemorySystem {
   }
 
   /** Search memories and source history with separate offsets for verified memories and history. */
-  search(query, { limit, offset = 0, memoryOffset = 0, includeCandidates = false, includeHistory = true, state = null, sourceSystem = null, entityId = null, from = null, to = null, asOf = null, projectId = null, _topicFallback = false } = {}) {
+  search(query, { limit, offset = 0, memoryOffset = 0, includeCandidates = false, includeHistory = true, state = null, sourceSystem = null, entityId = null, from = null, to = null, asOf = null, projectId = null } = {}) {
     const text = cleanText(query, 500)
     if (!text) throw new Error('Memory query is required')
     if (!Number.isSafeInteger(memoryOffset) || memoryOffset < 0) throw new TypeError('memoryOffset must be a nonnegative safe integer')
@@ -446,12 +446,23 @@ export class MemorySystem {
     const states = includeCandidates ? ['candidate', ...visibleStates] : [...visibleStates]
     const historical = asOf !== null
     const currentTime = historical ? validity(asOf, null)[0] : nowIso(this.service.ledger.clock)
-    const aliasTerms = this.matchingAliasTerms(terms, { projectId, sourceSystem })
-    const indexedMatch = terms.map(() => 'instr(memory_fts.text,?)>0').join(' AND ')
+    const words = completeSearchTerms(text)
+    const rankBody = compileHistoryMatchRank(text, words)
+    const identifiers = words.filter(term => /[\p{L}]/u.test(term) && /[\p{N}_]/u.test(term) && !/\p{Script=Han}/u.test(term))
+    const normalizedTerms = [...new Set(terms.map(term => term.toLocaleLowerCase()))]
+    const aliasTerms = this.matchingAliasTerms(normalizedTerms, { projectId, sourceSystem })
+    const minimumCoverage = Math.max(2, Math.ceil(words.length * 2 / 3))
+    const partialEnabled = minimumCoverage < words.length
+    const indexedTerms = partialEnabled ? words : normalizedTerms
+    const indexedTermsMatch = indexedTerms.map(() => 'instr(memory_fts.text,?)>0')
+    const identifierMatch = identifiers.map(() => 'instr(memory_fts.text,?)>0')
+    const indexedMatch = partialEnabled
+      ? [...identifierMatch, '(' + indexedTermsMatch.map(test => '(' + test + ')').join(' + ') + ') >= ?'].join(' AND ')
+      : indexedTermsMatch.join(' AND ')
     const memoryClauses = [aliasTerms.size
       ? `((${indexedMatch}) OR r.entity_id IN (SELECT value FROM json_each(?)))`
       : indexedMatch]
-    const memoryParams = terms.map(term => term.toLocaleLowerCase())
+    const memoryParams = partialEnabled ? [...identifiers, ...indexedTerms, minimumCoverage] : [...indexedTerms]
     if (aliasTerms.size) memoryParams.push(JSON.stringify([...aliasTerms.keys()]))
     const visible = `r.memory_state IN (${states.map(() => '?').join(',')})`
     if (state) {
@@ -477,33 +488,81 @@ export class MemorySystem {
       memoryClauses.push('(r.supersedes_memory_id IS NULL OR COALESCE(r.valid_from,r.recorded_at)<=?)')
       memoryParams.push(currentTime)
     }
-    const sourceParams = project ? [projectId, ...(sourceSystem ? [sourceSystem] : []), projectId] : []
+    const sourceParams = [...(project ? [projectId] : []), ...(sourceSystem ? [sourceSystem] : []), ...(project ? [projectId] : [])]
     const checkMemorySources = this.db.prepare(`SELECT 1 FROM memory_records r WHERE r.memory_id=? AND EXISTS(
       SELECT 1 FROM memory_sources valid JOIN evidence source USING(evidence_id) JOIN source_blobs blob USING(content_hash)
       WHERE valid.memory_id=r.memory_id AND valid.stance='supports' AND source.redaction_state='none'
         ${historical && !state ? "AND (r.memory_state<>'superseded' OR source.author_role='user')" : ''}
-        ${project ? `AND ${evidenceProject('source')}=?${sourceSystem ? ' AND source.source_system=?' : ''}` : ''}
+        ${project ? `AND ${evidenceProject('source')}=?` : ''}
+        ${sourceSystem ? 'AND source.source_system=?' : ''}
         AND (valid.quote IS NOT NULL AND instr(source_text(blob.content,blob.compressed,blob.content_hash),valid.quote)>0 OR valid.quote IS NULL AND source.author_role='user'))
       ${project ? `AND ${containsOnlyProjectQuotes('r')}` : ''}`)
     if (entityId) { memoryClauses.push("(r.entity_id=? OR json_extract(r.object_json,'$.entityId')=?)"); memoryParams.push(entityId, entityId) }
     if (from) { memoryClauses.push('COALESCE(r.valid_from,r.recorded_at)>=?'); memoryParams.push(from) }
     if (to) { memoryClauses.push('COALESCE(r.valid_from,r.recorded_at)<=?'); memoryParams.push(to) }
     const memoryOrder = includeCandidates ? assertionOrder : 'r.recorded_at DESC, r.memory_id'
-    const matchingMemories = this.db.prepare(`SELECT r.* FROM memory_fts JOIN memory_records r USING(memory_id)
+    const matchingMemories = this.db.prepare(`SELECT r.memory_id,r.entity_id,r.content,r.predicate,r.memory_state FROM memory_fts JOIN memory_records r USING(memory_id)
       WHERE ${memoryClauses.join(' AND ')} ORDER BY ${memoryOrder}`)
     const checkAlias = aliasTerms.size ? this.db.prepare(`SELECT instr(source_text(b.content,b.compressed,b.content_hash),?)>0 AS supported
       FROM evidence e JOIN source_blobs b USING(content_hash) WHERE e.evidence_id=?`) : null
+    const readEntityName = this.db.prepare('SELECT canonical_name FROM memory_entities WHERE entity_id=?')
+    const entityNames = new Map()
+    function* eligibleMemories() {
+      for (const row of matchingMemories.iterate(...memoryParams)) {
+        if (row.entity_id && !entityNames.has(row.entity_id)) {
+          entityNames.set(row.entity_id, !project || project.has('entity', row.entity_id)
+            ? readEntityName.get(row.entity_id)?.canonical_name : null)
+        }
+        const name = entityNames.get(row.entity_id)
+        const fields = row.predicate || name ? [row.content, row.predicate, name].filter(Boolean).join(' ') : row.content
+        const matched = new Set(matchedSearchTerms(fields, normalizedTerms))
+        let strict = matched.size === normalizedTerms.length
+        let covered = strict ? new Set(words) : new Set(words.filter(term => matched.has(term)))
+        if (!strict) for (const alias of aliasTerms.get(row.entity_id) ?? []) {
+          const covers = term => matched.has(term) || alias.terms.has(term)
+          const full = normalizedTerms.every(covers)
+          const combined = words.filter(covers)
+          if (!full && (!partialEnabled || combined.length < minimumCoverage || combined.length < covered.size
+            || identifiers.some(term => !combined.includes(term)))) continue
+          alias.supported ??= !!checkAlias.get(alias.text, alias.evidenceId)?.supported
+          if (!alias.supported) continue
+          covered = new Set(combined)
+          if (full) {
+            strict = true
+            break
+          }
+        }
+        if (!strict && (!partialEnabled || covered.size < minimumCoverage || identifiers.some(term => !covered.has(term)))) continue
+        yield { row, covered, rank: rankBody?.(row.content) }
+      }
+    }
+    const hasSource = row => !!checkMemorySources.get(row.memory_id, ...sourceParams)
+    let ordered = eligibleMemories()
+    if (rankBody) {
+      const ranked = []
+      let bestMatches = 0
+      for (const item of ordered) {
+        const { row, covered, rank } = item
+        if (row.memory_state !== 'candidate' && covered.size === words.length && rank.literal) {
+          if (!hasSource(row)) continue
+          item.sourceVerified = true
+          bestMatches++
+        }
+        ranked.push(item)
+        // Rows already arrive in record-time and ID order within this highest rank.
+        if (bestMatches === memoryOffset + count + 1) break
+      }
+      ordered = ranked.sort((a, b) => {
+        const trust = Number(a.row.memory_state === 'candidate') - Number(b.row.memory_state === 'candidate')
+        const priority = trust || b.covered.size - a.covered.size || Number(b.rank.literal) - Number(a.rank.literal)
+        if (priority || a.rank.literal) return priority
+        return b.rank.coverage - a.rank.coverage || (a.rank.width === b.rank.width ? 0 : a.rank.width - b.rank.width)
+      })
+    }
     const memories = []
     let toSkip = memoryOffset
-    for (const row of matchingMemories.iterate(...memoryParams)) {
-      const name = row.entity_id && (!project || project.has('entity', row.entity_id))
-        ? this.db.prepare('SELECT canonical_name FROM memory_entities WHERE entity_id=?').get(row.entity_id)?.canonical_name : null
-      const matched = matchedSearchTerms([row.content, row.predicate, name].filter(Boolean).join(' '), terms)
-      if (matched.length !== terms.length && !aliasTerms.get(row.entity_id)?.some(alias => {
-        if (!terms.every(term => matched.includes(term) || alias.terms.has(term))) return false
-        return alias.supported ??= !!checkAlias.get(alias.text, alias.evidenceId)?.supported
-      })) continue
-      if (!checkMemorySources.get(row.memory_id, ...sourceParams)) continue
+    for (const { row, covered, sourceVerified } of ordered) {
+      if (!sourceVerified && !hasSource(row)) continue
       if (toSkip > 0) {
         toSkip--
         continue
@@ -514,7 +573,9 @@ export class MemorySystem {
         break
       }
       const memory = this.get(row.memory_id)
-      memories.push(project ? project.memoryView(memory) : memory)
+      const view = project ? project.memoryView(memory) : memory
+      memories.push(covered.size < words.length ? { ...view, matchedTerms: words.filter(term => covered.has(term)),
+        missingTerms: words.filter(term => !covered.has(term)) } : view)
     }
     const entityClauses = terms.map(() => '(e.canonical_name LIKE ? ESCAPE \'\\\' OR a.alias LIKE ? ESCAPE \'\\\')')
     const entityParams = terms.flatMap(term => { const pattern = `%${term.replace(/[\\%_]/gu, '\\$&')}%`; return [pattern, pattern] })
@@ -586,7 +647,7 @@ export class MemorySystem {
       if (relationRows.length === count) break
     }
     const history = includeHistory
-      ? this.service.ledger.history.list({query:text,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_projectCoverage:!!project,_matchPreviews:true,_topicFallback})
+      ? this.service.ledger.history.list({query:text,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_projectCoverage:!!project,_matchPreviews:true})
       : {records:[],supplementary:[],coverage:this.service.ledger.history.coverage(projectId)}
     const experiences = history.supplementary
     return { query: text, sessionTasks: history.records, historyPage:{offset,nextOffset:offset+count,hasMore:!!(history.hasMore||history.supplementaryHasMore),total:history.total??0,supplementaryTotal:history.supplementaryTotal??0}, coverage: history.coverage, memories, memoryPage, entities: entityRows, relations: relationRows, experiences, tasks: this.findTasks(text, count, { projectId, entityId, from, to, sourceSystem }) }
@@ -676,10 +737,14 @@ export class MemorySystem {
     ]))
     if(offset>0 && options.version && options.version!==version)throw new Error('Records changed during paging; run the query again')
     const count=Math.min(200,Math.max(1,limit)),end=offset+count
-    const history=['all','session-task'].includes(type)?this.service.ledger.history.list({...options,rawWithinRange:true,_window:end+1,offset:0}):{records:[],supplementary:[],total:0}
+    const history=['all','session-task'].includes(type)?this.service.ledger.history.list({...options,rawWithinRange:true,_matchPreviews:true,_window:end+1,offset:0}):{records:[],supplementary:[],total:0}
     const knowledge=type==='session-task'?{records:[]}:this.listKnowledge({...options,_window:end+1,offset:0})
+    const searching = completeSearchTerms(options.query).length > 0
+    const historyOrder = new Map(history.records.map((record, index) => [record.id, index]))
     const records=[...history.records,...knowledge.records.filter(record=>record.type!=='experience'||type==='experience')]
-      .sort((a,b)=>(b.score??0)-(a.score??0)||String(b.recordedAt??b.updatedAt??'').localeCompare(String(a.recordedAt??a.updatedAt??''))||a.id.localeCompare(b.id))
+      .sort((a,b)=>(b.score??0)-(a.score??0) || (searching
+        ? (historyOrder.get(a.id) ?? Infinity) - (historyOrder.get(b.id) ?? Infinity) || 0 : 0) ||
+        String(b.recordedAt??b.updatedAt??'').localeCompare(String(a.recordedAt??a.updatedAt??''))||a.id.localeCompare(b.id))
     const page=records.slice(offset,end)
     const links=[]
     const visible=new Set(records.slice(0,end).map(record=>record.type+':'+record.id))

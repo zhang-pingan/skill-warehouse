@@ -14,6 +14,11 @@ const previewLimit = 240
 /** Normalize complete task labels for equality without changing their punctuation. */
 export const normalizeTaskLabel = value => String(value ?? '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
 
+/** Return distinct, normalized query words before adding derived fragments. */
+export function completeSearchTerms(input) {
+  return [...new Set(normalizeSearchText(input).match(wordPattern) ?? [])].slice(0, 48)
+}
+
 export function searchTerms(input) {
   const text = String(input ?? '').normalize('NFKC')
   const words = text.match(wordPattern) ?? []
@@ -57,11 +62,13 @@ export function retrievalInfo(query, matched, filters = {}, match = null) {
     status: matched ? 'matched' : 'no-match',
     guidance: matched
       ? mode === 'topic-fallback'
-        ? 'Topic fallback results matched the reported number of distinctive query terms in one eligible text fragment. Treat them as leads, verify source details, and group by Session; the results are not a complete Session list.'
+        ? 'Topic matches cover multiple distinctive terms in the task’s eligible text. Treat them as leads, verify source details, and group by Session; the results are not a complete Session list.'
         : 'Results are matching evidence, not a complete Session list. Group by session and verify source details before reporting.'
       : mode === 'all-terms'
         ? 'No evidence matched all query terms under these filters. Inspect processing coverage and try a shorter topical query before concluding that no related history exists.'
-        : 'No evidence matched the strict query or the conservative topic fallback under these filters. This does not establish that related conversations do not exist. Try a shorter topical query or check health for history import availability.',
+        : mode === 'lexical'
+          ? 'No results met the lexical match criteria under these filters. Inspect coverage or try a more specific query.'
+          : 'No evidence matched the strict query or the conservative topic fallback under these filters. This does not establish that related conversations do not exist. Try a shorter topical query or check health for history import availability.',
   }
 }
 
@@ -100,29 +107,10 @@ export function compileSearchTermGroups(groups) {
 const historyTopicNoise = new Set(['a', 'an', 'and', 'from', 'in', 'last', 'note', 'notes', 'of', 'on', 'our', 'the', 'to', 'with'])
 const cjkRequestPhrases = /请帮我|帮我|请问|查一下|查下|找下|找一下|看一下|看看|查找|查询|搜索|检索|的历史|的记录|有哪些|是什么/u
 
-/** Compile a topic matcher for natural-language queries with multiple lexical cues. */
-export function compileHistoryTopicMatch(query, strictTerms) {
-  const text = normalizeSearchText(query)
-  // Preserve exact lookup for standalone labels and concise explicit keywords.
-  const isRequest = cjkRequestPhrases.test(text) || strictTerms.some(term => queryNoise.has(term.toLocaleLowerCase()))
-  if (!isRequest) return null
-  const terms = topicSearchTerms(text).filter(term => !historyTopicNoise.has(term))
-  const minimum = topicMatchThreshold(terms)
-  const subwords = new Set(terms.filter(term => substringTerm.test(term)))
-  if (minimum === null) return null
-  return {
-    minimum,
-    match(text) {
-      const value = normalizeSearchText(text)
-      let possible = 0
-      for (const term of terms) if (value.includes(term)) possible++
-      if (possible < minimum) return null
-      let words
-      const matched = terms.filter(term => subwords.has(term) ? value.includes(term)
-        : value.includes(term) && (words ??= new Set(value.match(wordPattern) ?? [])).has(term))
-      return matched.length >= minimum ? matched : null
-    },
-  }
+/** Additional topic terms for natural-language history requests. */
+function historyTopicTerms(query, terms) {
+  if (!cjkRequestPhrases.test(query) && !terms.some(term => queryNoise.has(term))) return []
+  return topicSearchTerms(query).filter(term => !historyTopicNoise.has(term))
 }
 
 function normalizedSpans(text, terms) {
@@ -175,9 +163,9 @@ function historyPhrase(phrase) {
 }
 
 /** Compile evidence matching and per-task relevance for execution discovery. */
-export function compileExecutionSearch(query, names) {
+export function compileHistorySearch(query, names = []) {
   const normalizedQuery = normalizeTaskLabel(query)
-  const fullTerms = [...new Set(normalizedQuery.match(wordPattern) ?? [])].slice(0, 48)
+  const fullTerms = completeSearchTerms(normalizedQuery)
   const labels = [...new Set(names.map(normalizeTaskLabel))]
   const phrasePattern = term => new RegExp(historyPhrase(term).pattern, 'u')
   const labelMatchers = labels.map(phrasePattern)
@@ -194,6 +182,14 @@ export function compileExecutionSearch(query, names) {
       fragments.set(fragment, parents)
     }
   }
+  const topics = historyTopicTerms(normalizedQuery, fullTerms)
+  for (const term of topics) {
+    if (!complete.includes(term) && !fragments.has(term)) {
+      fragments.set(term, [{ term: null, weight: 1 / topics.length }])
+    }
+  }
+  const weakTerms = topics.length ? topics : [...fragments.keys()]
+  const minimum = topicMatchThreshold(weakTerms)
   const exactLabels = new Set([...labels, ...fullTerms, normalizedQuery])
   const word = '[[\\p{L}\\p{N}_]--\\p{Script=Han}]'
   const matchers = [...new Set([...complete, ...fragments.keys()])].map(term => ({
@@ -212,7 +208,8 @@ export function compileExecutionSearch(query, names) {
       }
       return matched
     },
-    rank(row, matched) {
+    minimum,
+    rank(row, matched, metadataTerms) {
       let explicitCount = 0
       let supplementalCount = 0
       let fragmentScore = 0
@@ -226,7 +223,9 @@ export function compileExecutionSearch(query, names) {
         }
       }
       const exact = Number(matched.size > 0 && [row.title, row.goal].some(value => exactLabels.has(normalizeTaskLabel(value))))
-      return { explicitCount, exact, supplementalCount, fragmentScore }
+      const metadataCount = metadataTerms.filter(term => explicit.has(term)).length
+      const weakCount = minimum === null ? 0 : weakTerms.filter(term => matched.has(term)).length
+      return { explicitCount, exact, supplementalCount, fragmentScore, weakCount, metadataCount }
     },
     matchesSupplementary(text) {
       const value = normalizeSearchText(text)

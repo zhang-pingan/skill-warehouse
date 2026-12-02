@@ -108,14 +108,22 @@ export function discoverExecutionTargets(service, args = {}) {
   const namedAlternatives = args.includeNamedAlternatives && quotedNames?.length === 2
     && normalizeTaskLabel(quotedNames[0]) !== normalizeTaskLabel(quotedNames[1]) ? quotedNames : null
   const historicalLabels = namedAlternatives ? new Map() : null
+  const linkedHistory = query !== null ? `AND NOT EXISTS (
+    SELECT 1 FROM task_sources link JOIN session_tasks h ON link.source_key='history:'||h.session_task_id
+    JOIN history_sessions imported ON imported.session_ref_id=h.session_ref_id
+    JOIN session_refs native ON native.session_ref_id=h.session_ref_id
+    WHERE link.task_id=t.task_id AND (? IS NULL OR native.system=?)
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM project_locations p WHERE p.project_id=? AND p.canonical_path=native.cwd))
+  )` : ''
   const rows = db.prepare(`${taskExecutors}
     SELECT t.* FROM targets t LEFT JOIN session_refs s ON s.session_ref_id=t.executor_ref
     WHERE (t.task_state NOT IN ('cancelled','merged') OR t.task_id=?)
     AND ${eligibleLedgerSource}
     AND (? IS NULL) AND (? IS NULL OR t.task_id=?) AND (? IS NULL OR t.project_id=?)
     AND (? IS NULL OR s.external_id=?) AND (? IS NULL OR s.system=?)
+    ${linkedHistory}
     ORDER BY CASE WHEN t.objective=? THEN 0 ELSE 1 END,t.updated_at DESC,t.task_id LIMIT ? OFFSET ?`)
-    .all(taskId,historyId,taskId,taskId,project,project,sessionId,sessionId,system,system,args.objective ?? '',limit + 1,offset)
+    .all(taskId,historyId,taskId,taskId,project,project,sessionId,sessionId,system,system,...(query !== null ? [system,system,project,project] : []),args.objective ?? '',limit + 1,offset)
   const candidates = new Map()
   const sourceFor = id => db.prepare(`SELECT s.*,e.worker_policy_json,e.step_id,e.execution_id,e.execution_state
     FROM execution_sessions es JOIN executions e USING(execution_id) JOIN session_refs s USING(session_ref_id)
@@ -142,24 +150,32 @@ export function discoverExecutionTargets(service, args = {}) {
   }
   const history = query !== null
     ? service.ledger.history.list({
-        query, rawSearch: true, limit, offset, sourceSystem: system, projectId: project, _executionNames: quotedNames ?? [],
+        query, rawSearch: true, limit, offset, _window: limit, sourceSystem: system, projectId: project, _executionNames: quotedNames ?? [], _includeMatchedIds: true,
       })
     : null
   const ranked = history && new Map(history.records.map((record, index) => [record.id, { record, index }]))
-  const historySource = history
-    ? 'json_each(?) rank JOIN session_tasks h ON h.session_task_id=rank.value'
-    : 'session_tasks h'
-  const order = history ? 'CAST(rank.key AS INTEGER)' : 'CASE WHEN h.goal=? OR h.title=? THEN 0 ELSE 1 END,h.last_activity_at DESC,h.session_task_id'
-  const filterParams = [historyId,historyId,sessionId,sessionId,system,system,project,project,taskId,taskId]
-  const historical = db.prepare(`SELECT h.*,s.system,s.external_id,s.cwd,s.source_kind,s.native_status,l.task_id,p.project_id
-    FROM ${historySource} JOIN session_refs s USING(session_ref_id)
+  const historySelect = `SELECT h.*,s.system,s.external_id,s.cwd,s.source_kind,s.native_status,l.task_id,p.project_id
+    FROM session_tasks h JOIN session_refs s USING(session_ref_id)
     LEFT JOIN task_sources l ON l.source_key='history:'||h.session_task_id
-    LEFT JOIN project_locations p ON p.canonical_path=s.cwd
-    WHERE (? IS NULL OR h.session_task_id=?) AND (? IS NULL OR s.external_id=?) AND (? IS NULL OR s.system=?)
-      AND (? IS NULL OR p.project_id=?) AND (? IS NULL OR l.task_id=?)
-    ORDER BY ${order} LIMIT ? OFFSET ?`)
-    .all(...(history ? [JSON.stringify([...ranked.keys()]), ...filterParams, limit, 0]
-      : [...filterParams, args.objective ?? '', args.objective ?? '', limit + 1, offset]))
+    LEFT JOIN project_locations p ON p.canonical_path=s.cwd`
+  const historyFilter = `WHERE (? IS NULL OR h.session_task_id=?) AND (? IS NULL OR s.external_id=?) AND (? IS NULL OR s.system=?)
+      AND (? IS NULL OR p.project_id=?) AND (? IS NULL OR l.task_id=?)`
+  const filterParams = [historyId,historyId,sessionId,sessionId,system,system,project,project,taskId,taskId]
+  const historical = history
+    ? db.prepare(`${historySelect} JOIN json_each(?) rank ON h.session_task_id=rank.value
+        ORDER BY CAST(rank.key AS INTEGER)`).all(JSON.stringify([...ranked.keys()]))
+    : db.prepare(`${historySelect} ${historyFilter}
+        ORDER BY CASE WHEN h.goal=? OR h.title=? THEN 0 ELSE 1 END,h.last_activity_at DESC,h.session_task_id LIMIT ? OFFSET ?`)
+      .all(...filterParams, args.objective ?? '', args.objective ?? '', limit + 1, offset)
+  if (history && historical.length < limit && !history.hasMore) {
+    const remaining = limit - historical.length
+    const fallbackOffset = Math.max(0, offset - history.total)
+    const fallback = db.prepare(`${historySelect} JOIN history_sessions imported ON imported.session_ref_id=h.session_ref_id
+      ${historyFilter} AND h.session_task_id NOT IN (SELECT value FROM json_each(?))
+      ORDER BY h.last_activity_at DESC,h.session_task_id LIMIT ? OFFSET ?`)
+      .all(...filterParams, JSON.stringify(history.matchedIds), remaining, fallbackOffset)
+    historical.push(...fallback)
+  }
   for (const row of historical.slice(0,limit)) {
     const linked = row.task_id ? service.ledger.getTask(row.task_id) : null
     const key = linked?.taskId ?? row.session_task_id
@@ -172,7 +188,7 @@ export function discoverExecutionTargets(service, args = {}) {
       sourceKey:`history:${row.session_task_id}`, projectId:linked?.projectId ?? row.project_id ?? null,
       title:row.title, objective:linked?.objective ?? row.goal, summary:row.summary, state:linked?.state ?? 'open', historicalState:row.state,
       contextVersion:row.context_version, messages, score:Math.max(existing?.score ?? 0,score),
-      ...(hit?.matchedTerms.length ? { matchedTerms: hit.matchedTerms, matchedEvidence: hit.matches } : {}),
+      ...(hit ? { matchedTerms: hit.matchedTerms, matchedEvidence: hit.matches } : history ? { isFallback: true } : {}),
       objectiveCompatible:!!historyId || !!sessionId || score>=service.config.routeResumeThreshold }, linked && !historyId && !sessionId && !system ? sourceFor(linked.taskId) ?? row : row)
     candidates.set(key,candidate)
     historicalLabels?.set(key, [row.title, row.goal])
@@ -188,15 +204,17 @@ export function discoverExecutionTargets(service, args = {}) {
         sourceKey:`session:${source.session_ref_id}`,objective:task?.objective ?? args.objective,state:task?.state ?? 'open',score:1,objectiveCompatible:true},source))
     }
   }
-  const truncated = rows.length > limit || (history?.hasMore ?? historical.length > limit)
+  const truncated = rows.length > limit || (history ? history.scopeTotal > offset + limit : historical.length > limit)
   const coverage = { ...service.ledger.history.coverage(), candidateLimit:limit,offset, truncated,
     supplementary:history?.supplementary ?? [], supplementaryTotal: history?.supplementaryTotal ?? 0,
     supplementaryHasMore: history?.supplementaryHasMore ?? false,
     nextOffset: truncated || history?.supplementaryHasMore ? offset + limit : null }
+  const fallbackOrder = new Map(historical.map((row, index) => [row.session_task_id, index]))
   const result = { candidates:[...candidates.values()].sort((a,b) => {
     const aRank = ranked?.get(a.sessionTaskId)?.index ?? Number.MAX_SAFE_INTEGER
     const bRank = ranked?.get(b.sessionTaskId)?.index ?? Number.MAX_SAFE_INTEGER
-    return aRank - bRank || b.score - a.score || a.candidateId.localeCompare(b.candidateId)
+    return aRank - bRank || Number(b.isFallback ?? false) - Number(a.isFallback ?? false) ||
+      (a.isFallback && b.isFallback ? fallbackOrder.get(a.sessionTaskId) - fallbackOrder.get(b.sessionTaskId) : 0) || b.score - a.score || a.candidateId.localeCompare(b.candidateId)
   }), coverage }
   if (namedAlternatives) {
     result.namedAlternatives = namedAlternatives.map(name => {
