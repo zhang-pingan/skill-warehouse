@@ -30,6 +30,8 @@ Codex 开关联动回归使用 `node --test test/codex-enablement.test.js`，覆
 
 记忆召回的确定性检查覆盖强弱词权重、保守主题提取、状态只控制资格、任务关联的支持来源、最佳引用与任务路径一致性、直接组优先、去重和合并分页。返回说明区分记忆自身、支持引用及任务命中，直接结果未读完时关联存在性可以为未知；损坏归档不降级为空结果。成对合成语料验证首批召回和排名，三档规模核对性能，真实隔离 Harness 注册工具读取关联原文并翻页。测量及适用范围见 [R-021](../test/evaluation/docs/retrieval-validation.md#r-021-直接记忆相关性与任务关联召回)。
 
+`test/evaluation/history-relevance.test.js` 核对整段查询相等与短语分级、单条原文局部覆盖和距离、单词局部覆盖不获距离奖励、全角及大小写、保守主题提取、真实候选分页、最近活动排序、元数据读取不扫原文，以及全量任务覆盖和五条预览的差异。任务证据引用可通过 `memory_get` 展开，遮蔽后不继续声明命中；关联模型失败保留有界线索并阻止派发。`history-relevance-run.js` 固定串行排序与主题样本，`history-relevance-model.js` 测量真实关联和有预算的后续取证；`history-relevance-scale.js` 与 `history-relevance-long-task.js` 分别核对三档查询资源及长任务扫描。`run-history-relevance-profile.js` 通过隔离 Web profile 的注册工具检查搜索、记忆历史组和 route/execute 阻塞说明。
+
 历史任务主题检索使用合成账本核对旧任务的首批召回、严格结果优先、跨页顺序、范围筛选和原文取证。两种工具均通过隔离 Harness 的注册入口验证。见[主题召回验证](../test/evaluation/docs/retrieval-validation.md#r-013-历史任务主题兜底)。
 
 ## Harness 集成探针

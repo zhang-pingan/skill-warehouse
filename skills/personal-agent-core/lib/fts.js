@@ -104,13 +104,12 @@ export function compileSearchTermGroups(groups) {
   }
 }
 
-const historyTopicNoise = new Set(['a', 'an', 'and', 'from', 'in', 'last', 'note', 'notes', 'of', 'on', 'our', 'the', 'to', 'with'])
-const cjkRequestPhrases = /请帮我|帮我|请问|查一下|查下|找下|找一下|看一下|看看|查找|查询|搜索|检索|的历史|的记录|有哪些|是什么/u
-
-/** Additional topic terms for natural-language history requests. */
-function historyTopicTerms(query, terms) {
-  if (!cjkRequestPhrases.test(query) && !terms.some(term => queryNoise.has(term))) return []
-  return topicSearchTerms(query).filter(term => !historyTopicNoise.has(term))
+/** Preserve business content while removing an explicit leading search request. */
+export function requestTopicTerms(query) {
+  const original = normalizeSearchText(query).trim()
+  const content = original.replace(/^(?:(?:(?:请(?:你)?\s*)?帮我\s*|请(?:你)?\s*)(?:查一下|查一查|查下|找一下|找一找|找下|查询|查找|搜索|检索)|查一下|查一查|查下|找一下|找一找|找下|(?:查询|查找|搜索|检索)(?=\s|[:：,，])|(?:please\s+)?(?:find|search(?:\s+for)?|look\s+up)(?=\s|[:：,，]|$))\s*[:：,，]?\s*/u, '')
+  if (content === original || !content) return []
+  return [...new Set(searchTerms(content).map(normalizeSearchText))].filter(term => !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(term) || term.length === 2)
 }
 
 function normalizedSpans(text, terms) {
@@ -164,7 +163,17 @@ function historyPhrase(phrase) {
 
 /** Compile evidence matching and per-task relevance for execution discovery. */
 export function compileHistorySearch(query, names = []) {
-  return compileLexicalSearch(query, names, historyTopicTerms(normalizeTaskLabel(query), completeSearchTerms(query)))
+  const search = compileLexicalSearch(query, names, requestTopicTerms(query))
+  const normalizedQuery = normalizeTaskLabel(query)
+  const phrase = new RegExp(historyPhrase(normalizedQuery).pattern, 'u')
+  const matchesQueryPhrase = (text, normalized = false) => phrase.test(normalized ? text : normalizeSearchText(text))
+  return { ...search, matchesQueryPhrase, localRank: compileHistoryMatchRank(query, search.fullTerms),
+    rank(row, matched, metadataTerms) {
+      return { ...search.rank(row, matched, metadataTerms),
+        queryExact: Number([row.title, row.goal].some(value => normalizeTaskLabel(value) === normalizedQuery)),
+        queryPhrase: Number([row.title, row.goal].some(value => matchesQueryPhrase(value))) }
+    },
+  }
 }
 
 /** Compile strong words and parent-weighted fragments without selecting a business admission policy. */
@@ -194,7 +203,6 @@ export function compileLexicalSearch(query, names = [], topics = []) {
   }
   const weakTerms = topics.length ? topics : [...fragments.keys()]
   const minimum = topicMatchThreshold(weakTerms)
-  const exactLabels = new Set([...labels, ...fullTerms, normalizedQuery])
   const word = '[[\\p{L}\\p{N}_]--\\p{Script=Han}]'
   const matchers = [...new Set([...complete, ...fragments.keys()])].map(term => ({
     term,
@@ -203,16 +211,16 @@ export function compileLexicalSearch(query, names = [], topics = []) {
     phrase: term.includes(' '),
   }))
   const strict = compileSearchTermGroups([searchTerms(query)])
+  const matchNormalized = value => {
+    let matched
+    for (const { term, pattern, phrase } of matchers) {
+      if ((phrase || value.includes(term)) && (!pattern || pattern.test(value))) (matched ??= []).push(term)
+    }
+    return matched
+  }
   return {
-    fullTerms, fragments, topics, weakTerms,
-    match(text) {
-      const value = normalizeSearchText(text)
-      let matched
-      for (const { term, pattern, phrase } of matchers) {
-        if ((phrase || value.includes(term)) && (!pattern || pattern.test(value))) (matched ??= []).push(term)
-      }
-      return matched
-    },
+    fullTerms, supplemental, fragments, topics, weakTerms, matchNormalized,
+    match: text => matchNormalized(normalizeSearchText(text)),
     minimum,
     rank(row, matched, metadataTerms) {
       let explicitCount = 0
@@ -227,10 +235,9 @@ export function compileLexicalSearch(query, names = [], topics = []) {
           fragmentScore += Math.max(...parents.map(parent => parent.weight))
         }
       }
-      const exact = Number(matched.size > 0 && [row.title, row.goal].some(value => exactLabels.has(normalizeTaskLabel(value))))
       const metadataCount = metadataTerms.filter(term => explicit.has(term)).length
       const weakCount = minimum === null ? 0 : weakTerms.filter(term => matched.has(term)).length
-      return { explicitCount, exact, supplementalCount, fragmentScore, weakCount, metadataCount }
+      return { explicitCount, supplementalCount, fragmentScore, weakCount, metadataCount }
     },
     matchesSupplementary(text) {
       const value = normalizeSearchText(text)
@@ -263,8 +270,8 @@ export function compileHistoryMatchRank(query, terms) {
   )
   const compactPhrase = compact ? new RegExp(left + escapeRegExp(phrase) + right, 'u') : null
   const best = { literal: true, coverage: distinctTerms.length, width: phrase.length }
-  return text => {
-    const normalized = normalizeSearchText(text)
+  return (text, alreadyNormalized = false) => {
+    const normalized = alreadyNormalized ? text : normalizeSearchText(text)
     // A complete single term or two terms separated by a word boundary already cover the shortest possible span.
     if (compactPhrase && normalized.includes(phrase) && compactPhrase.test(normalized)) return best
     const literal = matchesPhrase.test(normalized)

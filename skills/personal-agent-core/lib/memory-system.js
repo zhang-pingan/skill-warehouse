@@ -522,7 +522,7 @@ export class MemorySystem {
       if (relationRows.length === count) break
     }
     const experiences = history.supplementary
-    return { query: text, sessionTasks: history.records, historyPage:{offset,nextOffset:offset+count,hasMore:!!(history.hasMore||history.supplementaryHasMore),total:history.total??0,supplementaryTotal:history.supplementaryTotal??0}, coverage: history.coverage, ...recall, entities: entityRows, relations: relationRows, experiences, tasks: this.findTasks(text, count, { projectId, entityId, from, to, sourceSystem }) }
+    return { query: text, sessionTasks: history.records, historyRetrieval: history.historyRetrieval ?? null, historyPage:{tasks:history.taskPage ?? null,supplementary:history.supplementaryPage ?? null,offset,nextOffset:offset+count,hasMore:!!(history.hasMore||history.supplementaryHasMore),total:history.total??0,supplementaryTotal:history.supplementaryTotal??0}, coverage: history.coverage, ...recall, entities: entityRows, relations: relationRows, experiences, tasks: this.findTasks(text, count, { projectId, entityId, from, to, sourceSystem }) }
   }
 
   memoryApplies(row, { includeCandidates = false, at, historical = false }) {

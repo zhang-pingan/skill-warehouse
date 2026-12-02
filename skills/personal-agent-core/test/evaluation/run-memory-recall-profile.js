@@ -19,7 +19,7 @@ export function profileCheckoutManifest(checkout) {
 }
 
 /** Measure one cold process and await termination; all persistence lives below directory. */
-export async function runScaleProfile({ checkout, source, directory, seedDatabase, count, repetition, output, queries = null }) {
+export async function runScaleProfile({ checkout, source, directory, seedDatabase, count, repetition, output, queries = null, probe = 'memory-recall-profile-probe.js' }) {
   for (const name of ['harness-home', 'codex-home', 'user-home', 'workspace', 'data']) await mkdir(path.join(directory, name), { recursive: true, mode: 0o700 })
   directory = await realpath(directory)
   copyFileSync(seedDatabase, path.join(directory, 'data', 'ledger.sqlite'))
@@ -39,7 +39,7 @@ export async function runScaleProfile({ checkout, source, directory, seedDatabas
         memoryExtractionEnabled: false, semanticRoutingEnabled: false, cleanupEnabled: false, backupEnabled: false, inboxRetryEnabled: false,
         memorySearchIncludeCandidates: true,
       } },
-      { id: 'personal-agent-scale-probe', name: new URL('./memory-recall-profile-probe.js', import.meta.url).href },
+      { id: 'personal-agent-scale-probe', name: new URL(probe, import.meta.url).href },
     ] },
   ], null, 2) + '\n', { flag: 'wx' })
   const resolve = createRequire(path.join(checkout, 'package.json')).resolve

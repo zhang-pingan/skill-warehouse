@@ -1,13 +1,8 @@
-import { compileLexicalSearch, compileHistoryMatchRank, compileHistoryPreviewPhrase, searchTerms, normalizeSearchText } from './fts.js'
+import { compileLexicalSearch, compileHistoryMatchRank, compileHistoryPreviewPhrase, requestTopicTerms, normalizeSearchText } from './fts.js'
 import { containsOnlyProjectQuotes, evidenceProject } from './memory-project-scope.js'
 
 /** Strip only explicit leading requests, leaving quoted names, identifiers and business conditions intact. */
-export function memoryTopicTerms(query) {
-  const original = normalizeSearchText(query).trim()
-  const content = original.replace(/^(?:(?:(?:请(?:你)?\s*)?帮我\s*|请(?:你)?\s*)(?:查一下|查一查|查下|找一下|找一找|找下|查询|查找|搜索|检索)|查一下|查一查|查下|找一下|找一找|找下|(?:查询|查找|搜索|检索)(?=\s|[:：,，])|(?:please\s+)?(?:find|search(?:\s+for)?|look\s+up)(?=\s|[:：,，]|$))\s*[:：,，]?\s*/u, '')
-  if (content === original || !content) return []
-  return [...new Set(searchTerms(content).map(normalizeSearchText))].filter(term => !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(term) || term.length === 2)
-}
+export const memoryTopicTerms = requestTopicTerms
 
 /** Compare lexical coverage before local proximity, independently of record state and time. */
 export function compareMemoryRelevance(left, right) {

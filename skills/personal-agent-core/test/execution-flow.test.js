@@ -193,7 +193,7 @@ test('incomplete semantic classification cannot turn existing work into a new wo
       assert.equal(options.maxOutputChars,2000)
       return {value:{candidates}}
     }
-    await assert.rejects(service.executeObjective({query: 'project', objective:'Continue the project',requestId:JSON.stringify(candidates),mutatesWorkspace:false}),{code:'EXECUTION_ASSOCIATION_INVALID'})
+    assert.equal((await service.executeObjective({query: 'project', objective:'Continue the project',requestId:JSON.stringify(candidates),mutatesWorkspace:false})).code,'EXECUTION_ASSOCIATION_INVALID')
   }
   assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n,0)
   assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,1)
@@ -233,7 +233,7 @@ test('two named alternatives can require clarification below the continuation th
   for (const action of ['route', 'execute']) {
     const result = await service.operate({ ...common, action })
     assert.equal(result.clarificationRequired, true)
-    assert.deepEqual(result.candidates.map(row => [row.candidateId, row.title, row.score]), [
+    assert.deepEqual(result.candidates.map(row => [row.candidateId, row.title, row.associationConfidence]), [
       [aId, '费用币种规则', 0.5], [bId, '工时台账规则', 0.5],
     ])
   }

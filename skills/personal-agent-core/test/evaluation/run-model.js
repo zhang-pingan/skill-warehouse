@@ -62,7 +62,7 @@ try {
     let result = null, error = null
     try { result = await fixture.service.semanticCandidates({ ...requestFor(item, fixture), objective: item.query, limit: candidateLimit }) }
     catch (failure) { error = { name: failure.name, message: failure.message, code: failure.code ?? null } }
-    const ranked = result?.candidates.filter(candidate => candidate.objectiveCompatible && candidate.score >= metadata.threshold) ?? []
+    const ranked = result?.candidates.filter(candidate => candidate.objectiveCompatible && (candidate.associationConfidence ?? candidate.objectiveSimilarity) >= metadata.threshold) ?? []
     const expectedIds = item.expected.sessionTaskIds
     const topCompatibleCorrect = expectedIds.length ? Number(!error && expectedIds.includes(ranked[0]?.sessionTaskId)) : null
     const row = { caseId: item.id, familyId: item.familyId, repeat, elapsedMs: performance.now() - started,

@@ -3,6 +3,7 @@ import { nowIso } from './ids.js'
 import path from 'node:path'
 import { resolveWorkerPolicy } from './worker-policy.js'
 import { discoverExecutionTargets, exactContinuationName } from './execution-discovery.js'
+import { executionConfidence, explainExecutionResolution } from './execution-info.js'
 
 const activeStates = ['planned','dispatch_pending','dispatch_unknown','reconciling','running','waiting_approval','waiting_user']
 const blocked = (code, reason, target, extra = {}) => ({ blocked:true, code, reason, target, ...extra })
@@ -30,21 +31,30 @@ function resolveNamedSelection({ namedAlternatives, taskSelection, candidates, c
 
 /** Resolve original work before reading the new-worker preference. No task or execution is allocated here. */
 export async function resolveExecutionIntent(service, args, { agent, signal, preview = false } = {}) {
+  let discovery
+  const result = await resolveIntent(service, args, { agent, signal, preview }, value => { discovery = value })
+  return explainExecutionResolution(result, discovery, args, service.config)
+}
+
+async function resolveIntent(service, args, { agent, signal, preview }, recordDiscovery) {
   if (args.worker === 'codex' && args.agentPreset !== undefined) throw new Error('agentPreset is only valid for a DSH worker')
   if (args.forceNew) throw Object.assign(new Error('forceNew 已移除，请分别使用 newTask 与 sessionAction 描述新任务和新会话。'), {code:'EXECUTION_INTENT_INVALID'})
   if (args.sessionAction && !['continue','new','fork'].includes(args.sessionAction)) throw new TypeError('Invalid sessionAction')
   const discovery = await service.semanticCandidates({ ...args, signal })
+  recordDiscovery(discovery)
+  if (discovery.blocked) return blocked(discovery.code, discovery.reason, null, { coverage: discovery.coverage })
   if (discovery.namedAlternatives) {
     const selection = resolveNamedSelection(discovery)
     if (selection) return selection
   }
   if (args.sessionId && args.sourceSystem && !args.taskId && !args.sessionTaskId && !args.projectId && !discovery.candidates.length) discovery.candidates.push({
     candidateId:`native:${args.sourceSystem}:${args.sessionId}`,sessionId:args.sessionId,sourceSystem:args.sourceSystem,
-    objective:args.objective,state:'open',score:1,objectiveCompatible:true,sourceKind:args.sourceSystem==='codex'?'app_server_thread':null,
+    objective:args.objective,state:'open',objectiveSimilarity:1,objectiveCompatible:true,sourceKind:args.sourceSystem==='codex'?'app_server_thread':null,
+    sources:[{type:'native-session',sessionId:args.sessionId}],entry:{reason:'explicit-id'},
   })
   const explicit = !!(args.taskId || args.sessionTaskId || args.sessionId)
-  const qualified = discovery.candidates.filter(item=> explicit || item.objectiveCompatible && item.score >= service.config.routeResumeThreshold)
-  if (qualified.length > 1 && (explicit || qualified[0].score-qualified[1].score < service.config.routeAmbiguityGap)) {
+  const qualified = discovery.candidates.filter(item=> explicit || item.objectiveCompatible && executionConfidence(item) >= service.config.routeResumeThreshold)
+  if (qualified.length > 1 && (explicit || executionConfidence(qualified[0])-executionConfidence(qualified[1]) < service.config.routeAmbiguityGap)) {
     return { clarificationRequired:true,code:'EXECUTION_TARGET_AMBIGUOUS',candidates:qualified.slice(0,3),coverage:discovery.coverage,reason:'多个工作目标符合请求，请指定 taskId 或 sessionTaskId。' }
   }
   let target = qualified[0] ?? null

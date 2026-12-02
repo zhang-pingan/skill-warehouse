@@ -138,14 +138,19 @@ export function discoverExecutionTargets(service, args = {}) {
       WHERE x.session_ref_id=? AND x.role='executor' ORDER BY e.rowid DESC LIMIT 1`).get(source.session_ref_id)?.canonical_path
     const cwd = executionCwd ?? source.cwd ?? (candidate.projectId ? db.prepare('SELECT canonical_path FROM project_locations WHERE project_id=? ORDER BY observed_at DESC LIMIT 1').get(candidate.projectId)?.canonical_path : null) ?? null
     return { ...candidate, sessionRefId: source.session_ref_id, sessionId: source.external_id, sourceSystem: source.system,
+      sources: [...(candidate.sources ?? []).filter(item => item.type !== 'native-session'), { type: 'native-session', sessionRefId: source.session_ref_id, sessionId: source.external_id, sourceSystem: source.system }],
       ...(source.system === 'codex' ? { threadId: source.external_id } : {}), cwd, sourceKind: source.source_kind ?? null,
       nativeStatus: source.native_status ?? null, workerPolicy: parseJson(source.worker_policy_json, {}), executionId: source.execution_id ?? null,
       executionState: source.execution_state ?? null }
   }
   for (const row of rows.slice(0,limit)) {
     const score = taskId === row.task_id ? 1 : objectiveScore(args.objective,row.objective)
+    const entryReason = taskId || sessionId ? 'explicit-id' : row.objective === args.objective ? 'objective-equality' : 'recent-ledger'
     const candidate = attach({ candidateId: row.task_id, taskId: row.task_id, projectId: row.project_id, objective: row.objective,
-      state: row.task_state, score, objectiveCompatible: !!taskId || score >= service.config.routeResumeThreshold }, sourceFor(row.task_id))
+      state: row.task_state, objectiveSimilarity: score,
+      sources: [{ type: 'ledger', taskId: row.task_id }],
+      entry: { reason: entryReason }, isFallback: entryReason === 'recent-ledger',
+      objectiveCompatible: !!taskId || score >= service.config.routeResumeThreshold }, sourceFor(row.task_id))
     candidates.set(candidate.candidateId,candidate)
   }
   const history = query !== null
@@ -187,8 +192,11 @@ export function discoverExecutionTargets(service, args = {}) {
     const candidate = attach({ ...existing, candidateId:key, taskId:linked?.taskId ?? null, sessionTaskId:row.session_task_id,
       sourceKey:`history:${row.session_task_id}`, projectId:linked?.projectId ?? row.project_id ?? null,
       title:row.title, objective:linked?.objective ?? row.goal, summary:row.summary, state:linked?.state ?? 'open', historicalState:row.state,
-      contextVersion:row.context_version, messages, score:Math.max(existing?.score ?? 0,score),
-      ...(hit ? { matchedTerms: hit.matchedTerms, matchedEvidence: hit.matches } : history ? { isFallback: true } : {}),
+      contextVersion:row.context_version, messages, objectiveSimilarity:Math.max(existing?.objectiveSimilarity ?? 0,score),
+      sources: [...(existing?.sources ?? []), { type: 'history', sessionTaskId: row.session_task_id }],
+      entry: { reason: hit ? 'text-match' : history ? 'recent-fallback' : historyId || sessionId || taskId ? 'explicit-id' : 'recent-history' },
+      ...(hit ? { isFallback: false, matchedTerms: hit.matchedTerms, missingTerms: hit.missingTerms, match: hit.match, relevance: hit.relevance, preview: hit.preview, matchedEvidence: hit.matches }
+        : history ? { isFallback: true } : {}),
       objectiveCompatible:!!historyId || !!sessionId || score>=service.config.routeResumeThreshold }, linked && !historyId && !sessionId && !system ? sourceFor(linked.taskId) ?? row : row)
     candidates.set(key,candidate)
     historicalLabels?.set(key, [row.title, row.goal])
@@ -201,20 +209,27 @@ export function discoverExecutionTargets(service, args = {}) {
       const task = linked ? service.ledger.getTask(linked.task_id) : null
       if (project && task?.projectId !== project) continue
       candidates.set(source.session_ref_id,attach({candidateId:source.session_ref_id,taskId:task?.taskId ?? null,
-        sourceKey:`session:${source.session_ref_id}`,objective:task?.objective ?? args.objective,state:task?.state ?? 'open',score:1,objectiveCompatible:true},source))
+        sourceKey:`session:${source.session_ref_id}`,objective:task?.objective ?? args.objective,state:task?.state ?? 'open',objectiveSimilarity:1,objectiveCompatible:true,
+        sources:[{type:'native-session',sessionRefId:source.session_ref_id}],entry:{reason:'explicit-id'}},source))
     }
   }
   const truncated = rows.length > limit || (history ? history.scopeTotal > offset + limit : historical.length > limit)
   const coverage = { ...service.ledger.history.coverage(), candidateLimit:limit,offset, truncated,
     supplementary:history?.supplementary ?? [], supplementaryTotal: history?.supplementaryTotal ?? 0,
     supplementaryHasMore: history?.supplementaryHasMore ?? false,
-    nextOffset: truncated || history?.supplementaryHasMore ? offset + limit : null }
+    nextOffset: truncated || history?.supplementaryHasMore ? offset + limit : null,
+    lanes: { ledger: { returned:Math.min(rows.length,limit),hasMore:rows.length>limit,nextOffset:rows.length>limit?offset+limit:null },
+      matches: history?.taskPage ?? null,
+      fallback: history ? { total:history.scopeTotal-history.total,returned:historical.filter(row=>!ranked.has(row.session_task_id)).length,
+        offset:Math.max(0,offset-history.total),hasMore:history.scopeTotal>offset+limit,nextOffset:history.scopeTotal>offset+limit?offset+limit:null } : null,
+      supplementary: history?.supplementaryPage ?? null },
+    historyRetrieval:history?.historyRetrieval ?? null }
   const fallbackOrder = new Map(historical.map((row, index) => [row.session_task_id, index]))
   const result = { candidates:[...candidates.values()].sort((a,b) => {
     const aRank = ranked?.get(a.sessionTaskId)?.index ?? Number.MAX_SAFE_INTEGER
     const bRank = ranked?.get(b.sessionTaskId)?.index ?? Number.MAX_SAFE_INTEGER
-    return aRank - bRank || Number(b.isFallback ?? false) - Number(a.isFallback ?? false) ||
-      (a.isFallback && b.isFallback ? fallbackOrder.get(a.sessionTaskId) - fallbackOrder.get(b.sessionTaskId) : 0) || b.score - a.score || a.candidateId.localeCompare(b.candidateId)
+    return aRank - bRank || Number(b.entry.reason === 'recent-fallback') - Number(a.entry.reason === 'recent-fallback') ||
+      (a.entry.reason === 'recent-fallback' && b.entry.reason === 'recent-fallback' ? fallbackOrder.get(a.sessionTaskId) - fallbackOrder.get(b.sessionTaskId) : 0) || b.objectiveSimilarity - a.objectiveSimilarity || a.candidateId.localeCompare(b.candidateId)
   }), coverage }
   if (namedAlternatives) {
     result.namedAlternatives = namedAlternatives.map(name => {
