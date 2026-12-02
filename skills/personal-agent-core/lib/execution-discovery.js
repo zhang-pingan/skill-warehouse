@@ -1,6 +1,6 @@
 /** Bounded, backend-independent discovery of execution tasks and historical conversation work. */
 import { parseJson } from './ids.js'
-import { normalizeTaskLabel } from './fts.js'
+import { normalizeTaskLabel, searchTerms } from './fts.js'
 
 const tokens = text => new Set(String(text ?? '').toLocaleLowerCase().match(/[\p{Script=Han}]|[\p{L}\p{N}_]+/gu) ?? [])
 export function objectiveScore(left, right) {
@@ -31,9 +31,22 @@ const taskExecutors = `WITH targets AS (
       ORDER BY attached_at DESC,rowid DESC LIMIT 1)) AS executor_ref FROM tasks t)`
 const eligibleLedgerSource = `(t.source_key IS NULL OR (t.source_key NOT LIKE 'dsh:%' AND t.source_key NOT LIKE 'codex-thread:%'))`
 
+/** Text discovery requires a query when published history can participate in routing. */
+export function usesExecutionSearch(service, args) {
+  return service.flags.enabled('history.read') && !args.taskId && !args.explicitTaskId && !args.sessionTaskId && !args.sessionId
+}
+
+export function requireExecutionQuery(query) {
+  if (typeof query !== 'string' || !searchTerms(query).length) {
+    throw Object.assign(new Error('按文本查找历史任务时，请在 query 中提供至少一个可检索的词，或指定任务或会话 ID。'),
+      { code: 'EXECUTION_QUERY_REQUIRED', statusCode: 400 })
+  }
+  return query.trim()
+}
+
 /** Identify a request that can use exact-name verification after semantic ranking. */
 export function exactContinuationName(args) {
-  if (args.taskId || args.explicitTaskId || args.sessionTaskId || args.sessionId || args.query != null || args.offset > 0
+  if (args.taskId || args.explicitTaskId || args.sessionTaskId || args.sessionId || args.offset > 0
     || args.worker === 'internal' || args.intent === 'new' || args.newTask || args.forceFork
     || args.sessionAction && args.sessionAction !== 'continue'
     || args.intent !== 'continue' && args.sessionAction !== 'continue') return null
@@ -89,6 +102,7 @@ export function discoverExecutionTargets(service, args = {}) {
   const historyId = args.sessionTaskId ?? null
   const sessionId = args.sessionId ?? null
   const system = args.sourceSystem ?? null
+  const query = usesExecutionSearch(service, args) ? requireExecutionQuery(args.query) : null
   const automatic = !taskId && !historyId && !sessionId && args.intent !== 'new' && args.sessionAction !== 'new'
   const quotedNames = automatic && args.objective ? quotedTaskNames(args.objective) : undefined
   const namedAlternatives = args.includeNamedAlternatives && quotedNames?.length === 2
@@ -126,40 +140,39 @@ export function discoverExecutionTargets(service, args = {}) {
       state: row.task_state, score, objectiveCompatible: !!taskId || score >= service.config.routeResumeThreshold }, sourceFor(row.task_id))
     candidates.set(candidate.candidateId,candidate)
   }
-  const history = !taskId && !historyId && args.objective && service.flags.enabled('history.read')
+  const history = query !== null
     ? service.ledger.history.list({
-        query: args.query ?? args.objective, rawSearch: true, limit, offset, sessionId, sourceSystem: system, projectId: project,
-        // Candidate priority must stay stable across offsets and requested page sizes.
-        _rankedTaskLimit: sessionId ? 0 : service.config.routeCandidateLimit,
-        _rankedTaskQueries: args.query == null ? quotedNames : undefined,
-        _exactTaskName: args.query == null && quotedNames?.length === 1 ? quotedNames[0] : undefined,
+        query, rawSearch: true, limit, offset, sourceSystem: system, projectId: project, _executionNames: quotedNames ?? [],
       })
     : null
+  const ranked = history && new Map(history.records.map((record, index) => [record.id, { record, index }]))
+  const historySource = history
+    ? 'json_each(?) rank JOIN session_tasks h ON h.session_task_id=rank.value'
+    : 'session_tasks h'
+  const order = history ? 'CAST(rank.key AS INTEGER)' : 'CASE WHEN h.goal=? OR h.title=? THEN 0 ELSE 1 END,h.last_activity_at DESC,h.session_task_id'
+  const filterParams = [historyId,historyId,sessionId,sessionId,system,system,project,project,taskId,taskId]
   const historical = db.prepare(`SELECT h.*,s.system,s.external_id,s.cwd,s.source_kind,s.native_status,l.task_id,p.project_id
-    FROM session_tasks h JOIN session_refs s USING(session_ref_id)
+    FROM ${historySource} JOIN session_refs s USING(session_ref_id)
     LEFT JOIN task_sources l ON l.source_key='history:'||h.session_task_id
     LEFT JOIN project_locations p ON p.canonical_path=s.cwd
     WHERE (? IS NULL OR h.session_task_id=?) AND (? IS NULL OR s.external_id=?) AND (? IS NULL OR s.system=?)
       AND (? IS NULL OR p.project_id=?) AND (? IS NULL OR l.task_id=?)
-    ORDER BY CASE
-      WHEN h.goal=? OR h.title=? THEN 0
-      WHEN h.session_task_id IN (SELECT value FROM json_each(?)) THEN 1
-      WHEN h.session_task_id IN (SELECT value FROM json_each(?)) THEN 2
-      ELSE 3
-    END,h.last_activity_at DESC,h.session_task_id LIMIT ? OFFSET ?`)
-    .all(historyId,historyId,sessionId,sessionId,system,system,project,project,taskId,taskId,args.objective ?? '',args.objective ?? '',
-      JSON.stringify(history?.exactRankedTaskIds ?? []),JSON.stringify(history?.rankedTaskIds ?? []),limit+1,offset)
+    ORDER BY ${order} LIMIT ? OFFSET ?`)
+    .all(...(history ? [JSON.stringify([...ranked.keys()]), ...filterParams, limit, 0]
+      : [...filterParams, args.objective ?? '', args.objective ?? '', limit + 1, offset]))
   for (const row of historical.slice(0,limit)) {
     const linked = row.task_id ? service.ledger.getTask(row.task_id) : null
     const key = linked?.taskId ?? row.session_task_id
     const messages = db.prepare(`SELECT m.message_id,m.evidence_id,m.source_order FROM session_task_messages l
       JOIN history_messages m USING(message_id) WHERE l.session_task_id=? ORDER BY m.source_order DESC LIMIT 8`).all(row.session_task_id)
     const score = historyId || sessionId ? 1 : Math.max(objectiveScore(args.objective,row.goal),objectiveScore(args.objective,row.title))
+    const hit = ranked?.get(row.session_task_id)?.record
     const existing = candidates.get(key)
     const candidate = attach({ ...existing, candidateId:key, taskId:linked?.taskId ?? null, sessionTaskId:row.session_task_id,
       sourceKey:`history:${row.session_task_id}`, projectId:linked?.projectId ?? row.project_id ?? null,
       title:row.title, objective:linked?.objective ?? row.goal, summary:row.summary, state:linked?.state ?? 'open', historicalState:row.state,
       contextVersion:row.context_version, messages, score:Math.max(existing?.score ?? 0,score),
+      ...(hit?.matchedTerms.length ? { matchedTerms: hit.matchedTerms, matchedEvidence: hit.matches } : {}),
       objectiveCompatible:!!historyId || !!sessionId || score>=service.config.routeResumeThreshold }, linked && !historyId && !sessionId && !system ? sourceFor(linked.taskId) ?? row : row)
     candidates.set(key,candidate)
     historicalLabels?.set(key, [row.title, row.goal])
@@ -175,9 +188,16 @@ export function discoverExecutionTargets(service, args = {}) {
         sourceKey:`session:${source.session_ref_id}`,objective:task?.objective ?? args.objective,state:task?.state ?? 'open',score:1,objectiveCompatible:true},source))
     }
   }
-  const coverage = { ...service.ledger.history.coverage(), candidateLimit:limit,offset,
-    truncated:rows.length>limit || historical.length>limit, supplementary:history?.supplementary ?? [], nextOffset:rows.length>limit || historical.length>limit ? offset+limit : null }
-  const result = { candidates:[...candidates.values()].sort((a,b)=>b.score-a.score || a.candidateId.localeCompare(b.candidateId)),coverage }
+  const truncated = rows.length > limit || (history?.hasMore ?? historical.length > limit)
+  const coverage = { ...service.ledger.history.coverage(), candidateLimit:limit,offset, truncated,
+    supplementary:history?.supplementary ?? [], supplementaryTotal: history?.supplementaryTotal ?? 0,
+    supplementaryHasMore: history?.supplementaryHasMore ?? false,
+    nextOffset: truncated || history?.supplementaryHasMore ? offset + limit : null }
+  const result = { candidates:[...candidates.values()].sort((a,b) => {
+    const aRank = ranked?.get(a.sessionTaskId)?.index ?? Number.MAX_SAFE_INTEGER
+    const bRank = ranked?.get(b.sessionTaskId)?.index ?? Number.MAX_SAFE_INTEGER
+    return aRank - bRank || b.score - a.score || a.candidateId.localeCompare(b.candidateId)
+  }), coverage }
   if (namedAlternatives) {
     result.namedAlternatives = namedAlternatives.map(name => {
       const label = normalizeTaskLabel(name)

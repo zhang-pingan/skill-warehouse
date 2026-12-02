@@ -174,6 +174,67 @@ function historyPhrase(phrase) {
   return { pattern: left + phrasePattern + right, left, right }
 }
 
+/** Compile evidence matching and per-task relevance for execution discovery. */
+export function compileExecutionSearch(query, names) {
+  const normalizedQuery = normalizeTaskLabel(query)
+  const fullTerms = [...new Set(normalizedQuery.match(wordPattern) ?? [])].slice(0, 48)
+  const labels = [...new Set(names.map(normalizeTaskLabel))]
+  const phrasePattern = term => new RegExp(historyPhrase(term).pattern, 'u')
+  const labelMatchers = labels.map(phrasePattern)
+  const explicit = new Set(fullTerms)
+  const supplemental = labels.filter((_, index) => !labelMatchers[index].test(normalizedQuery))
+  const complete = [...fullTerms, ...supplemental]
+  const fragments = new Map()
+  for (const term of complete) {
+    const parts = searchTerms(term).filter(part => part !== term && substringTerm.test(part) && part.length === 2)
+    for (const fragment of parts) {
+      if (complete.includes(fragment)) continue
+      const parents = fragments.get(fragment) ?? []
+      parents.push({ term, weight: 1 / parts.length })
+      fragments.set(fragment, parents)
+    }
+  }
+  const exactLabels = new Set([...labels, ...fullTerms, normalizedQuery])
+  const word = '[[\\p{L}\\p{N}_]--\\p{Script=Han}]'
+  const matchers = [...new Set([...complete, ...fragments.keys()])].map(term => ({
+    term,
+    pattern: /[^\p{L}\p{N}_]/u.test(term) ? phrasePattern(term)
+      : substringTerm.test(term) ? null : new RegExp(`(?<!${word})${escapeRegExp(term)}(?!${word})`, 'v'),
+    phrase: term.includes(' '),
+  }))
+  const strict = compileSearchTermGroups([searchTerms(query)])
+  return {
+    match(text) {
+      const value = normalizeSearchText(text)
+      let matched
+      for (const { term, pattern, phrase } of matchers) {
+        if ((phrase || value.includes(term)) && (!pattern || pattern.test(value))) (matched ??= []).push(term)
+      }
+      return matched
+    },
+    rank(row, matched) {
+      let explicitCount = 0
+      let supplementalCount = 0
+      let fragmentScore = 0
+      for (const term of matched) {
+        if (explicit.has(term)) explicitCount++
+        else if (!fragments.has(term)) supplementalCount++
+        else {
+          const parents = fragments.get(term)
+          if (parents.some(parent => matched.has(parent.term))) continue
+          fragmentScore += Math.max(...parents.map(parent => parent.weight))
+        }
+      }
+      const exact = Number(matched.size > 0 && [row.title, row.goal].some(value => exactLabels.has(normalizeTaskLabel(value))))
+      return { explicitCount, exact, supplementalCount, fragmentScore }
+    },
+    matchesSupplementary(text) {
+      const value = normalizeSearchText(text)
+      return strict(value) || labelMatchers.some(pattern => pattern.test(value))
+    },
+  }
+}
+
 /** Compile normalized query phrase locations, including overlapping occurrences. */
 export function compileHistoryPreviewPhrase(query) {
   const { pattern } = historyPhrase(normalizeSearchText(query).trim())

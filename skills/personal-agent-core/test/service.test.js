@@ -585,7 +585,7 @@ test('execute creates a native task, controlled thread, and turn exactly once', 
       if (method === 'turn/start') return { thread: { id: params.threadId, cwd: f.root }, turn: { id: 'turn-new', status: 'inProgress' } }
       throw new Error(`Unexpected method: ${method}`)
     })
-    const request = { action: 'execute', requestId: 'new-1', objective: 'Implement the coordinator', workspacePath: f.root, mutatesWorkspace: false, intent: 'new', approvalPolicy: 'never', permissions: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
+    const request = { action: 'execute', requestId: 'new-1', query: 'coordinator', objective: 'Implement the coordinator', workspacePath: f.root, mutatesWorkspace: false, intent: 'new', approvalPolicy: 'never', permissions: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
     const [result, concurrent] = await Promise.all([operatorOperate(f.service, request), operatorOperate(f.service, { ...request })])
     assert.equal(concurrent.routeDecisionId, result.routeDecisionId)
     assert.equal(result.decision.semanticAction, 'new_task')
@@ -617,7 +617,7 @@ test('Codex executions retain the current DSH interaction session', async () => 
       throw new Error(`Unexpected method: ${method}`)
     })
     const agent = { session: { id: 'dsh-interaction-session', seq: 0, header: { cwd: f.root } } }
-    const result = await f.service.executeObjective({ requestId: 'interaction-association', objective: 'Keep the caller session attached', workspacePath: f.root, intent: 'new' }, { codexMutationAuthority: true, agent })
+    const result = await f.service.executeObjective({ requestId: 'interaction-association', query: 'caller session', objective: 'Keep the caller session attached', workspacePath: f.root, intent: 'new' }, { codexMutationAuthority: true, agent })
     const session = f.service.database.db.prepare("SELECT session_ref_id FROM session_refs WHERE system='dsh' AND external_id=?").get(agent.session.id)
     assert.ok(session)
     const trigger = f.service.database.db.prepare('SELECT source_session_ref_id FROM triggers WHERE trigger_id=?').get(result.triggerId)
@@ -639,7 +639,7 @@ test('DSH workers use an allowed preset and remain pending acceptance after succ
     }
     const agent = { id: 'assistant-agent', session: { id: 'dsh-worker-parent', seq: 0, header: { cwd: f.root } } }
     f.service.context = { get(name) { return name === 'subagents' ? { startActivation: async spec => { calls.push(spec); return activation } } : null } }
-    const result = await f.service.executeObjective({ worker: 'dsh_subagent', requestId: 'dsh-worker-1', objective: 'Implement the worker test', workspacePath: f.root, agentPreset: 'cordis' }, { agent })
+    const result = await f.service.executeObjective({ worker: 'dsh_subagent', requestId: 'dsh-worker-1', query: 'worker test', objective: 'Implement the worker test', workspacePath: f.root, agentPreset: 'cordis' }, { agent })
     assert.equal(result.worker, 'dsh_subagent')
     assert.ok(result.routeDecisionId)
     assert.equal(calls.at(0).agentPreset, 'cordis')
@@ -668,10 +668,10 @@ test('DSH fork workers inherit standard preset and reject independent presets', 
     f.service.context = { get(name) {
       return name === 'subagents' ? { startActivation: async spec => { calls.push(spec); return activation } } : null
     } }
-    const result = await f.service.executeObjective({ provider: 'fork', requestId: 'dsh-fork-standard', objective: 'Fork a standard worker', workspacePath: f.root }, { agent })
+    const result = await f.service.executeObjective({ provider: 'fork', requestId: 'dsh-fork-standard', query: 'standard worker', objective: 'Fork a standard worker', workspacePath: f.root }, { agent })
     assert.equal(result.worker, 'dsh_subagent')
     assert.equal(Object.hasOwn(calls[0], 'agentPreset'), false)
-    await assert.rejects(f.service.executeObjective({ worker: 'dsh_subagent', provider: 'fork', requestId: 'dsh-fork-cordis', objective: 'Reject a nonstandard fork', workspacePath: f.root, agentPreset: 'cordis' }, { agent }), error => error.code === 'DSH_FORK_PRESET_UNSUPPORTED')
+    await assert.rejects(f.service.executeObjective({ worker: 'dsh_subagent', provider: 'fork', requestId: 'dsh-fork-cordis', query: 'nonstandard fork', objective: 'Reject a nonstandard fork', workspacePath: f.root, agentPreset: 'cordis' }, { agent }), error => error.code === 'DSH_FORK_PRESET_UNSUPPORTED')
   } finally { await f.close() }
 })
 
@@ -696,7 +696,7 @@ test('internal execution records a real begin/finish lifecycle, pending acceptan
   const f = await serviceFixture()
   try {
     const agent = { session: { id: 'dsh-internal-session', seq: 0, header: { cwd: f.root } } }
-    const result = await f.service.executeObjective({ worker: 'internal', mutatesWorkspace: false, requestId: 'internal-result', objective: 'Record a direct result' }, { agent })
+    const result = await f.service.executeObjective({ worker: 'internal', mutatesWorkspace: false, requestId: 'internal-result', query: 'direct result', objective: 'Record a direct result' }, { agent })
     assert.equal(result.executionState, 'running')
     const running = f.service.database.db.prepare('SELECT executor_kind,execution_state,worker_policy_json FROM executions WHERE execution_id=?').get(result.executionId)
     assert.equal(running.execution_state, 'running')
@@ -716,8 +716,8 @@ test('internal mutating execution captures and releases its workspace lease', as
   const f = await serviceFixture()
   try {
     const agent = { session: { id: 'dsh-internal-mutating-session', seq: 0, header: { cwd: f.root } } }
-    await assert.rejects(f.service.executeObjective({ worker: 'internal', requestId: 'internal-no-path', objective: 'Reject mutation without a path', mutatesWorkspace: true }, { agent }), /requires workspacePath/)
-    const result = await f.service.executeObjective({ worker: 'internal', requestId: 'internal-mutating', objective: 'Record a workspace mutation', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root })
+    await assert.rejects(f.service.executeObjective({ worker: 'internal', requestId: 'internal-no-path', query: 'mutation without path', objective: 'Reject mutation without a path', mutatesWorkspace: true }, { agent }), /requires workspacePath/)
+    const result = await f.service.executeObjective({ worker: 'internal', requestId: 'internal-mutating', query: 'workspace mutation', objective: 'Record a workspace mutation', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root })
     recordWork(f.service, agent)
     await f.service.finishInternalExecution({ executionId: result.executionId, output: 'Mutation recorded' }, { agent })
     const execution = f.service.database.db.prepare('SELECT workspace_baseline_id,execution_state FROM executions WHERE execution_id=?').get(result.executionId)
@@ -731,7 +731,7 @@ test('service disposal reconciles admitted internal work before closing the ledg
   const f = await serviceFixture()
   const agent = { session: { id: 'dsh-internal-disposal', seq: 0, header: { cwd: f.root } } }
   try {
-    const begun = await f.service.executeObjective({ worker: 'internal', requestId: 'internal-disposal', objective: 'Hold a workspace mutation', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root })
+    const begun = await f.service.executeObjective({ worker: 'internal', requestId: 'internal-disposal', query: 'workspace mutation', objective: 'Hold a workspace mutation', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root })
     let observed = null
     const close = f.service.database.close.bind(f.service.database)
     t.mock.method(f.service.database, 'close', () => {
@@ -754,7 +754,7 @@ test('DSH planning failure releases a captured mutation lease', async t => {
     const agent = { session: { id: 'dsh-plan-failure', seq: 0, header: { cwd: f.root } } }
     f.service.context = { get(name) { return name === 'subagents' ? { startActivation() { assert.fail('activation must not start') } } : null } }
     t.mock.method(f.service.ledger, 'planExecution', () => { throw new Error('planned failure') })
-    await assert.rejects(f.service.executeObjective({ requestId: 'dsh-plan-failure', objective: 'Capture then fail planning', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root }), /planned failure/)
+    await assert.rejects(f.service.executeObjective({ requestId: 'dsh-plan-failure', query: 'planning failure', objective: 'Capture then fail planning', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root }), /planned failure/)
     assert.equal(f.service.database.db.prepare('SELECT lease_state FROM leases ORDER BY acquired_at DESC LIMIT 1').get().lease_state, 'released')
   } finally { await f.close() }
 })
@@ -768,7 +768,7 @@ test('DSH mutation lease remains active until activation disposal settles', asyn
     const activation = { childId: 'dsh-lease-order', result: result.promise, dispose: () => disposed.promise }
     f.service.context = { get(name) { return name === 'subagents' ? { async startActivation() { published.resolve(); return activation } } : null } }
     const agent = { session: { id: 'dsh-lease-parent', seq: 0, header: { cwd: f.root } } }
-    const execution = f.service.executeObjective({ requestId: 'dsh-lease-order', objective: 'Mutate with an owned lease', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root })
+    const execution = f.service.executeObjective({ requestId: 'dsh-lease-order', query: 'owned lease', objective: 'Mutate with an owned lease', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root })
     await published.promise
     result.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }] })
     await Promise.resolve()
@@ -792,7 +792,7 @@ test('parent cancellation disposes a published DSH activation and releases its l
     } } : null } }
     const agent = { session: { id: 'dsh-parent-cancel-session', seq: 0, header: { cwd: f.root } } }
     const controller = new AbortController()
-    const execution = f.service.executeObjective({ requestId: 'dsh-parent-cancel', objective: 'Cancel this worker', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root, signal: controller.signal })
+    const execution = f.service.executeObjective({ requestId: 'dsh-parent-cancel', query: 'cancel worker', objective: 'Cancel this worker', workspacePath: f.root, mutatesWorkspace: true }, { agent, callerWorkspaceRoot: f.root, signal: controller.signal })
     await published.promise
     controller.abort(new DOMException('cancelled', 'AbortError'))
     await assert.rejects(execution, { name: 'AbortError' })
@@ -804,7 +804,7 @@ test('parent cancellation disposes a published DSH activation and releases its l
 test('Codex worker rejects DSH preset parameters', async () => {
   const f = await serviceFixture()
   try {
-    await assert.rejects(f.service.executeObjective({ worker: 'codex', requestId: 'codex-mode-rejected', objective: 'Do not accept a DSH mode', agentPreset: 'standard' }, { codexMutationAuthority: true }), /agentPreset is only valid for a DSH worker/)
+    await assert.rejects(f.service.executeObjective({ worker: 'codex', requestId: 'codex-mode-rejected', query: 'DSH mode', objective: 'Do not accept a DSH mode', agentPreset: 'standard' }, { codexMutationAuthority: true }), /agentPreset is only valid for a DSH worker/)
   } finally { await f.close() }
 })
 
@@ -893,7 +893,7 @@ test('assistant authority cannot enable features, decide approvals, or dispatch 
     installAdapter(f.service, async method => { throw new Error(`Restricted assistant dispatched ${method}`) })
     await assert.rejects(f.service.operate({ action: 'set_feature', key: 'routing.resume', enabled: true }), /authenticated operator/)
     await assert.rejects(f.service.operate({ action: 'decide_approval', approvalId: 'missing', decision: 'approved' }), /authenticated operator/)
-    const result = await f.service.operate({ action: 'execute', requestId: 'restricted-1', objective: 'Do not dispatch', workspacePath: f.root, intent: 'new' }, { callerWorkspaceRoot: f.root })
+    const result = await f.service.operate({ action: 'execute', requestId: 'restricted-1', query: 'dispatch', objective: 'Do not dispatch', workspacePath: f.root, intent: 'new' }, { callerWorkspaceRoot: f.root })
     assert.equal(result.decision.deliveryAction, 'wait')
     assert.deepEqual(result.decision.reasonCodes, ['NEW_THREAD_FLAG_DISABLED'])
   } finally { await f.close() }
@@ -906,7 +906,7 @@ test('assistant execution cannot escape its trusted caller workspace', async () 
     const child = path.join(f.root, 'child')
     mkdirSync(child)
     await assert.rejects(
-      f.service.operate({ action: 'execute', requestId: 'caller-scope-1', objective: 'Do not escape', workspacePath: f.root, intent: 'new' }, { callerWorkspaceRoot: child }),
+      f.service.operate({ action: 'execute', requestId: 'caller-scope-1', query: 'workspace boundary', objective: 'Do not escape', workspacePath: f.root, intent: 'new' }, { callerWorkspaceRoot: child }),
       /outside the caller workspace/,
     )
   } finally { await f.close() }
@@ -923,7 +923,7 @@ test('operator cannot enable queue or dispatch queue methods', async () => {
 test('execute persists a waiting route without touching Codex when mutation flags are disabled', async () => {
   const f = await serviceFixture()
   try {
-    await assert.rejects(f.service.operate({ action: 'execute', requestId: 'disabled-1', objective: 'Do not dispatch', workspacePath: f.root, mutatesWorkspace: false, intent: 'new' }, { callerWorkspaceRoot: f.root }), /所选 worker/)
+    await assert.rejects(f.service.operate({ action: 'execute', requestId: 'disabled-1', query: 'dispatch', objective: 'Do not dispatch', workspacePath: f.root, mutatesWorkspace: false, intent: 'new' }, { callerWorkspaceRoot: f.root }), /所选 worker/)
     assert.equal(f.service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n, 0)
   } finally { await f.close() }
 })
@@ -1069,7 +1069,7 @@ test('Codex execution rejects workspaces outside the configured allowlist', asyn
   try {
     enableExecution(f.service, 'codex.new_thread.execute')
     await assert.rejects(
-      operatorOperate(f.service, { action: 'execute', requestId: 'outside-1', objective: 'Touch another directory', workspacePath: outside, intent: 'new' }),
+      operatorOperate(f.service, { action: 'execute', requestId: 'outside-1', query: 'directory', objective: 'Touch another directory', workspacePath: outside, intent: 'new' }),
       /工作目录不在允许范围内/,
     )
     assert.equal(f.service.database.db.prepare('SELECT COUNT(*) AS count FROM executions').get().count, 0)

@@ -124,7 +124,7 @@ test('internal begin bookkeeping alone cannot be submitted as completed work', a
   await service.initialize()
   const agent={session:{id:'bookkeeping',seq:0}}
   try{
-    const execution=await service.executeObjective({worker:'internal',mutatesWorkspace:false,objective:'Actually inspect the project',requestId:'bookkeeping'},{agent})
+    const execution=await service.executeObjective({worker:'internal',mutatesWorkspace:false,query: 'inspect project', objective:'Actually inspect the project',requestId:'bookkeeping'},{agent})
     agent.session.seq=2
     const events=[{seq:0,type:'tool/call',data:{name:'personal_agent',callId:'begin'}},{seq:1,type:'tool/result',data:{message:{source:{kind:'tool',callId:'begin'},content:[{type:'text',text:'Execution started'}]}}}]
     service.context={sessionPersistence:{async flush(){},async open(){return{async read(offset,limit){return{events:events.slice(offset,offset+limit)}},async close(){}}}}}
@@ -138,7 +138,7 @@ test('workspace recovery retains hold until an authenticated inspection and neve
   await service.initialize()
   const agent={session:{id:'recovery-user',seq:0}}
   try{
-    const execution=await service.executeObjective({worker:'internal',workspacePath:f.root,objective:'Repair project',requestId:'recovery'},{agent})
+    const execution=await service.executeObjective({worker:'internal',workspacePath:f.root,query: 'repair project', objective:'Repair project',requestId:'recovery'},{agent})
     service.cancelInternalExecution(execution.executionId,{agent})
     await assert.rejects(service.reconcileNativeExecution({executionId:execution.executionId,proof:'quiescent',acceptanceSummary:'Inspected changed files'}),/authenticated operator/)
     await service.reconcileNativeExecution({executionId:execution.executionId,proof:'quiescent',acceptanceSummary:'Inspected changed files and stopped the native work'},{operator:true})
@@ -174,7 +174,7 @@ test('repository paths remain case-sensitive for hosts without known case foldin
 test('request identity rejects changed acceptance or preset and survives a completed native dispatch',async()=>{
   const f=fixture();const service=new PersonalAgentService(f.config);await service.initialize()
   const agent={session:{id:'same-request',seq:0}}
-  const request={worker:'internal',mutatesWorkspace:false,objective:'Track one goal',requestId:'stable-id',acceptance:['One']}
+  const request={worker:'internal',mutatesWorkspace:false,query: 'track one goal', objective:'Track one goal',requestId:'stable-id',acceptance:['One']}
   try{
     const first=await service.executeObjective(request,{agent})
     const again=await service.executeObjective(request,{agent})
@@ -240,16 +240,16 @@ test('Cordis validated configuration remains valid when apply resolves it again'
 test('cross-project candidates require clarification before an explicit task continues', async () => {
   const f=fixture({semanticRoutingEnabled:false});const service=new PersonalAgentService(f.config);await service.initialize()
   try{
-    const first=await service.executeObjective({worker:'internal',objective:'Prepare the same durable report',mutatesWorkspace:false,requestId:'first'},{agent:{session:{id:'first-session',seq:0}}})
+    const first=await service.executeObjective({worker:'internal',query:'durable report',objective:'Prepare the same durable report',mutatesWorkspace:false,requestId:'first'},{agent:{session:{id:'first-session',seq:0}}})
     const project=service.ledger.upsertProject({canonicalPath:f.root})
     service.ledger.createTask({objective:'Prepare the same durable report',projectId:project.projectId,acceptance:['Verify result']})
-    const continued=await service.executeObjective({worker:'internal',objective:'Prepare the same durable report',mutatesWorkspace:false,requestId:'continued'},{agent:{session:{id:'second-session',seq:0}}})
+    const continued=await service.executeObjective({worker:'internal',query:'durable report',objective:'Prepare the same durable report',mutatesWorkspace:false,requestId:'continued'},{agent:{session:{id:'second-session',seq:0}}})
     assert.equal(continued.clarificationRequired,true)
-    assert.equal(service.buildCandidates({objective:'Prepare the same durable report'}).length,2)
+    assert.equal(service.buildCandidates({objective:'Prepare the same durable report', query:'durable report'}).length,2)
     service.ledger.transitionExecution(first.executionId,'succeeded',{expectedState:'running'})
     const explicit=await service.executeObjective({worker:'internal',taskId:first.taskId,objective:'Prepare the same durable report',mutatesWorkspace:false,requestId:'explicit'},{agent:{session:{id:'second-session',seq:0}}})
     assert.equal(explicit.taskId,first.taskId)
-    const other=await service.executeObjective({worker:'internal',objective:'Repair independent notification failure',mutatesWorkspace:false,requestId:'other'},{agent:{session:{id:'third-session',seq:0}}})
+    const other=await service.executeObjective({worker:'internal',query: 'notification failure', objective:'Repair independent notification failure',mutatesWorkspace:false,requestId:'other'},{agent:{session:{id:'third-session',seq:0}}})
     assert.notEqual(other.taskId,first.taskId)
   }finally{await service.dispose();f.close()}
 })

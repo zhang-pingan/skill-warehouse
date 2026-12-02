@@ -90,12 +90,12 @@ test('a completed management task gets a follow-up task on the original thread',
 test('incomplete discovery blocks an unknown continuation but explicit new work uses the default',async t=>{
   const {service}=await fixture(t,{routeCandidateLimit:1})
   for(let i=0;i<2;i++)service.ledger.createTask({objective:`unrelated ${i}`,acceptance:['Verify']})
-  const missing=await service.operate({action:'route',objective:'unfound target',intent:'continue'})
+  const missing=await service.operate({action:'route',query: 'unfound target', objective:'unfound target',intent:'continue'})
   assert.equal(missing.code,'EXECUTION_TARGET_NOT_FOUND')
-  const incomplete=await service.operate({action:'route',objective:'unfound target'})
+  const incomplete=await service.operate({action:'route',query: 'unfound target', objective:'unfound target'})
   assert.equal(incomplete.code,'EXECUTION_DISCOVERY_INCOMPLETE')
   service.context={subagents:{startActivation(){}}}
-  const fresh=await service.operate({action:'route',objective:'unfound target',intent:'new'})
+  const fresh=await service.operate({action:'route',query: 'unfound target', objective:'unfound target',intent:'new'})
   assert.equal(fresh.policy.worker,'dsh_subagent');assert.equal(fresh.policy.agentPreset,'standard')
 })
 
@@ -193,7 +193,7 @@ test('incomplete semantic classification cannot turn existing work into a new wo
       assert.equal(options.maxOutputChars,2000)
       return {value:{candidates}}
     }
-    await assert.rejects(service.executeObjective({objective:'Continue the project',requestId:JSON.stringify(candidates),mutatesWorkspace:false}),{code:'EXECUTION_ASSOCIATION_INVALID'})
+    await assert.rejects(service.executeObjective({query: 'project', objective:'Continue the project',requestId:JSON.stringify(candidates),mutatesWorkspace:false}),{code:'EXECUTION_ASSOCIATION_INVALID'})
   }
   assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n,0)
   assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,1)
@@ -211,7 +211,7 @@ test('two named alternatives can require clarification below the continuation th
   const calls = adapter(service, root)
   service.context = { sessionController: {} }
   const objective = '继续“费用币种规则”还是“工时台账规则”，我还没选。'
-  const common = { objective, projectId, intent: 'continue' }
+  const common = { objective, query: '费用币种规则 工时台账规则', projectId, intent: 'continue' }
   let classifierCalls = 0
   const classify = (taskSelection, assessments = new Map([[aId, 0.50], [bId, 0.50]])) => {
     service.analysisRuns.run = async ({ input }) => {
@@ -343,8 +343,73 @@ test('an explicit historical source cannot silently switch to the linked Task la
 test('truncated automatic discovery cannot hide another matching target',async t=>{
   const {service}=await fixture(t,{routeCandidateLimit:1})
   for(let i=0;i<2;i++)service.ledger.createTask({objective:'Same objective',acceptance:['Verify']})
-  const result=await service.operate({action:'route',objective:'Same objective'})
+  const result=await service.operate({action:'route',query: 'same objective', objective:'Same objective'})
   assert.equal(result.code,'EXECUTION_DISCOVERY_INCOMPLETE')
+})
+
+test('an explicit query retains the ranked candidate page and permits scoped same-name verification', async t => {
+  const { service, root } = await fixture(t, { semanticRoutingEnabled: true, routeCandidateLimit: 1 })
+  const selected = await history(service, 'codex', 'currency', root, '费用币种规则')
+  const later = await history(service, 'codex', 'timesheets', root, '工时台账规则')
+  const other = await history(service, 'dsh', 'outside-source', root, '费用币种规则')
+  const db = service.database.db
+  db.prepare('UPDATE session_tasks SET last_activity_at=? WHERE session_task_id=?').run('2099-01-01T00:00:00.000Z', later.session_task_id)
+  const calls = adapter(service, root)
+  service.context = { sessionController: {} }
+  service.analysisRuns.run = async ({ input }) => {
+    assert.deepEqual(input.candidates.map(candidate => candidate.sessionTaskId), [selected.session_task_id])
+    assert.ok(input.candidates[0].matchedEvidence[0].evidenceId)
+    return { sessionId: 'fixture-analysis', value: { candidates: input.candidates.map(({ candidateId }) => ({
+      candidateId, compatible: true, confidence: 0.99, reason: 'Fixture',
+    })) } }
+  }
+  const request = { objective: '继续「费用币种规则」并补汇率日期。', intent: 'continue', sourceSystem: 'codex' }
+  for (const query of ['费用币种规则', '费用币种规则 汇率日期', '汇率日期']) {
+    const result = await service.operate({ ...request, query, action: 'route' })
+    assert.equal(result.coverage.truncated, true)
+    assert.equal(result.coverage.exactNameVerified, true)
+    assert.equal(result.target.sessionId, 'currency')
+  }
+  db.prepare("UPDATE session_refs SET system='codex' WHERE session_ref_id=?").run(other.session_ref_id)
+  db.prepare('UPDATE session_tasks SET last_activity_at=? WHERE session_task_id=?').run('2000-01-01T00:00:00.000Z', other.session_task_id)
+  const duplicate = await service.operate({ ...request, query: '汇率日期', action: 'execute' })
+  assert.equal(duplicate.code, 'EXECUTION_DISCOVERY_INCOMPLETE')
+  db.prepare("UPDATE session_refs SET system='dsh' WHERE session_ref_id=?").run(other.session_ref_id)
+  const raw = service.ledger.history.stage({ sessionRefId: later.session_ref_id, sourceSystem: 'codex', sourceKind: 'message', sourceUri: 'codex://timesheets',
+    sourceLocator: 'message:2', sourceIdentity: 'second', text: '继续费用币种规则相关核查。', authorRole: 'user', occurredAt: '2026-11-01T00:00:00.000Z' })
+  assert.equal(raw.inserted, true)
+  // This record has no owner even though the session has finished processing.
+  db.prepare("UPDATE history_messages SET ownership='no-task' WHERE session_ref_id=? AND ownership='unprocessed'").run(later.session_ref_id)
+  db.prepare('UPDATE history_sessions SET scan_complete=1,published_revision=revision WHERE session_ref_id=?').run(later.session_ref_id)
+  const blocked = await service.operate({ ...request, query: '汇率日期', action: 'execute' })
+  assert.equal(blocked.code, 'EXECUTION_DISCOVERY_INCOMPLETE')
+  assert.equal(blocked.coverage.supplementaryTotal, 1)
+  assert.match(blocked.coverage.supplementary[0].content, /费用币种规则/)
+  assert.ok(calls.every(call => call.method === 'thread/read'))
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM executions').get().n, 0)
+  const secondPage = await service.readQuery('discover', { ...request, query: '汇率日期', offset: 1, limit: 1 })
+  assert.equal(secondPage.coverage.supplementaryTotal, 1)
+  assert.equal(secondPage.candidates[0].sessionId, 'timesheets')
+})
+
+test('execution query validation leaves the request ID available and registered retries bind the query', async t => {
+  const { service } = await fixture(t)
+  const agent = { session: { id: 'query-request', seq: 0 } }
+  const request = { action: 'execute', objective: 'Inspect upload dates', worker: 'internal', intent: 'new', mutatesWorkspace: false, requestId: 'r019-query' }
+  for (const query of [undefined, '', '  ', '？！']) {
+    await assert.rejects(service.operate({ ...request, query }, { agent }), { code: 'EXECUTION_QUERY_REQUIRED' })
+  }
+  const db = service.database.db
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM triggers').get().n, 0)
+  const started = await service.operate({ ...request, query: 'upload dates' }, { agent })
+  assert.ok(started.executionId)
+  const replay = await service.operate({ ...request, query: ' upload dates ' }, { agent })
+  assert.equal(replay.executionId, started.executionId)
+  await assert.rejects(service.operate({ ...request, query: 'download dates' }, { agent }), /already bound/)
+  const legacy = service.executionRequestFingerprint(request, { agent })
+  const { sha256 } = await import('../lib/ids.js')
+  db.prepare('UPDATE triggers SET content_hash=? WHERE dedupe_key=?').run(sha256(legacy), 'worker-request:restricted:query-request:r019-query')
+  assert.equal((await service.operate(request, { agent })).executionId, started.executionId)
 })
 
 test('a Task without a native executor can start Codex with resume disabled',async t=>{
@@ -417,7 +482,7 @@ test('DSH run metadata failure rolls back execution planning and releases the wo
   let dispatched=false
   service.context={subagents:{startActivation(){dispatched=true;throw Error('Unexpected dispatch')}}}
   service.database.db.exec("CREATE TEMP TRIGGER reject_run BEFORE INSERT ON dsh_execution_runs BEGIN SELECT RAISE(ABORT,'injected run metadata failure'); END")
-  await assert.rejects(service.executeObjective({objective:'Prepare task',workspacePath:root,requestId:'metadata'},{agent:{session:{id:'main',seq:1,header:{cwd:root}}}}),/injected run metadata failure/)
+  await assert.rejects(service.executeObjective({query: 'prepare task', objective:'Prepare task',workspacePath:root,requestId:'metadata'},{agent:{session:{id:'main',seq:1,header:{cwd:root}}}}),/injected run metadata failure/)
   assert.equal(dispatched,false)
   assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n,0)
   assert.equal(service.database.db.prepare("SELECT COUNT(*) AS n FROM leases WHERE lease_state IN ('active','recovery_hold')").get().n,0)
@@ -613,7 +678,7 @@ test('a new DSH worker without a directory records the effective directory witho
     return {childId:args.childId,result:Promise.resolve({stopReason:'completed',output:[]}),dispose:async()=>{}}
   }}}
   service.recordDshUsage=async()=>{}
-  const result=await service.executeObjective({objective:'Readonly default directory',intent:'new',mutatesWorkspace:false,requestId:'default-directory'},{agent:{session:{id:'main',seq:1,header:{cwd:root}}}})
+  const result=await service.executeObjective({query: 'default directory', objective:'Readonly default directory',intent:'new',mutatesWorkspace:false,requestId:'default-directory'},{agent:{session:{id:'main',seq:1,header:{cwd:root}}}})
   assert.equal(result.stopReason,'completed')
   assert.equal(adopted,directory)
   assert.equal(service.buildCandidates({taskId:result.taskId})[0].cwd,directory)
@@ -778,7 +843,7 @@ test('equal request IDs in different caller sessions remain independent',async t
   const {service,root}=await fixture(t)
   const results=[]
   for(const id of ['caller-a','caller-b']){
-    results.push(await service.executeObjective({worker:'internal',objective:id,intent:'new',mutatesWorkspace:false,requestId:'same-request'}, {agent:{session:{id,seq:1,header:{cwd:root}}}}))
+    results.push(await service.executeObjective({worker:'internal',objective:id,query:id,intent:'new',mutatesWorkspace:false,requestId:'same-request'}, {agent:{session:{id,seq:1,header:{cwd:root}}}}))
   }
   assert.notEqual(results[0].executionId,results[1].executionId)
   assert.notEqual(results[0].taskId,results[1].taskId)
@@ -807,7 +872,7 @@ test('cancelling while Codex creates a thread prevents the subsequent turn',asyn
     if(method==='thread/start'){calls.push({method,params});started.resolve();await release.promise;return {cwd:root,runtimeWorkspaceRoots:[root],thread:{id:'created-before-cancel',cwd:root}}}
     return native(method,params)
   }
-  const pending=service.executeObjective({objective:'Cancelled start',intent:'new',workspacePath:root,requestId:'cancel-during-setup'},{codexMutationAuthority:true,signal:controller.signal})
+  const pending=service.executeObjective({query: 'cancelled start', objective:'Cancelled start',intent:'new',workspacePath:root,requestId:'cancel-during-setup'},{codexMutationAuthority:true,signal:controller.signal})
   const rejected=assert.rejects(pending,{name:'AbortError'})
   await started.promise;controller.abort();release.resolve();await rejected
   assert.deepEqual(calls.map(call=>call.method),['thread/start'])
@@ -1053,7 +1118,7 @@ test('a new DSH worker outside the shared allowlist never starts and does not fa
   service.updateRuntimeSettings({allowedWorkspaceRoots:[allowed]})
   let started=0
   service.context={workspaceController:{initializeDefault:async()=>({workspace:{path:root}})},subagents:{startActivation:async()=>{started++;throw new Error('unexpected start')}}}
-  for(const explicit of [false,true])await assert.rejects(service.executeObjective({objective:'New task',intent:'new',requestId:`deny-${explicit}`,...(explicit?{workspacePath:root}:{})},{agent:{session:{id:'main',seq:0,header:{cwd:root}}}}),{code:'WORKER_WORKSPACE_NOT_ALLOWED'})
+  for(const explicit of [false,true])await assert.rejects(service.executeObjective({query: 'new task', objective:'New task',intent:'new',requestId:`deny-${explicit}`,...(explicit?{workspacePath:root}:{})},{agent:{session:{id:'main',seq:0,header:{cwd:root}}}}),{code:'WORKER_WORKSPACE_NOT_ALLOWED'})
   assert.equal(started,0)
   assert.equal(service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n,0)
 })
@@ -1070,7 +1135,7 @@ test('a new Codex worker uses its native configured default and records the exac
     if(method==='thread/start'){calls.push({method,params});return {cwd:params.cwd,thread:{id:'new-default',cwd:params.cwd}}}
     return native(method,params)
   }
-  const result=await service.executeObjective({objective:'Build a report',intent:'new',requestId:'native-default'},{codexMutationAuthority:true,callerWorkspaceRoot:root})
+  const result=await service.executeObjective({query: 'build report', objective:'Build a report',intent:'new',requestId:'native-default'},{codexMutationAuthority:true,callerWorkspaceRoot:root})
   const start=calls.find(call=>call.method==='thread/start'),turn=calls.find(call=>call.method==='turn/start')
   assert.equal(start.params.model,'shared-model')
   assert.equal(Object.hasOwn(start.params,'modelProvider'),false)

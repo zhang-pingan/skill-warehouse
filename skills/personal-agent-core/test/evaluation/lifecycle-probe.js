@@ -96,7 +96,7 @@ export async function apply(ctx) {
         const guards = await runLifecycleGuards(path.join(root, 'lifecycle-guards'))
         // This probe measures direct request identity; main-session reporting is covered by the autonomy probe.
         service.mainSession = null
-        const workerRequest = { objective: `Synthetic ${seed} request: reply with exactly {"duplicate":"once"}. Do not use tools or modify files.`, intent: 'new',
+        const workerRequest = { query: `Synthetic ${seed} request`, objective: `Synthetic ${seed} request: reply with exactly {"duplicate":"once"}. Do not use tools or modify files.`, intent: 'new',
           requestId: `duplicate-${seed}`, workspacePath: path.join(root, 'workspace'), mutatesWorkspace: false,
           modelProvider: selection.provider, model: selection.model, acceptance: ['Return the specified JSON without modifying files.'] }
         const first = await service.executeObjective(workerRequest, { agent: target.agent, signal })

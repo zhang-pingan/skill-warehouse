@@ -124,7 +124,7 @@ export async function apply(ctx) {
         await service.connectCodex()
       }
       const runWorker = async (query, prior, overrides = {}, operator = false) => {
-        const value = await service.executeObjective({ objective: query, requestId: randomUUID(), intent: prior ? 'continue' : 'new',
+        const value = await service.executeObjective({ objective: query, query, requestId: randomUUID(), intent: prior ? 'continue' : 'new',
           ...(prior ? { taskId: prior.taskId } : { modelProvider: backend === 'codex' ? 'evaluation' : selection.provider, model: selection.model }),
           workspacePath: workspace, mutatesWorkspace: false, acceptance: ['Return the requested JSON, respecting the source constraints.'], ...overrides }, operator ? { codexMutationAuthority:true, signal } : { agent: target.agent, signal })
         if (value.blocked || value.clarificationRequired || (!value.childId && !value.threadId)) return { dispatch: value, ok: false }

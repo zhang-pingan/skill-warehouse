@@ -48,12 +48,13 @@ export async function resolveExecutionIntent(service, args, { agent, signal, pre
     return { clarificationRequired:true,code:'EXECUTION_TARGET_AMBIGUOUS',candidates:qualified.slice(0,3),coverage:discovery.coverage,reason:'多个工作目标符合请求，请指定 taskId 或 sessionTaskId。' }
   }
   let target = qualified[0] ?? null
+  const hasSupplementary = (discovery.coverage.supplementaryTotal ?? discovery.coverage.supplementary.length) > 0
   if (!target && (explicit || args.intent === 'continue' || args.sessionAction === 'continue')) {
     return blocked('EXECUTION_TARGET_NOT_FOUND','尚未定位到要继续的工作，请按来源会话或原文补查；不会另开 worker。',null,{coverage:discovery.coverage})
   }
   if (discovery.coverage.truncated && !args.taskId && !args.sessionTaskId && (target || args.intent !== 'new')) {
     const name = qualified.length === 1 && target?.analysisSessionId && target.sessionTaskId && target.sessionId
-      && !discovery.coverage.supplementary.length ? exactContinuationName(args) : null
+      && !hasSupplementary ? exactContinuationName(args) : null
     const confirmed = name && await service.readQuery('verify-exact-continuation', {
       name, projectId:args.projectId, sourceSystem:args.sourceSystem,
       target:{ taskId:target.taskId, sessionTaskId:target.sessionTaskId, sessionRefId:target.sessionRefId, contextVersion:target.contextVersion },
@@ -61,7 +62,7 @@ export async function resolveExecutionIntent(service, args, { agent, signal, pre
     if (!confirmed) return blocked('EXECUTION_DISCOVERY_INCOMPLETE','候选结果尚未查全，请分页补查并指定 taskId 或 sessionTaskId 后执行。',null,{coverage:discovery.coverage})
     discovery.coverage.exactNameVerified = true
   }
-  if (!target && args.intent !== 'new' && (discovery.coverage.truncated || discovery.coverage.sessionsPending || discovery.coverage.supplementary.length || discovery.coverage.errors.length)) {
+  if (!target && args.intent !== 'new' && (discovery.coverage.truncated || discovery.coverage.sessionsPending || hasSupplementary || discovery.coverage.errors.length)) {
     return blocked('EXECUTION_DISCOVERY_INCOMPLETE','历史检索尚未完整，请补查来源，或明确这是新的工作目标。',null,{coverage:discovery.coverage})
   }
   if (target?.state === 'cancelled' || target?.state === 'merged') return blocked('EXECUTION_TASK_CLOSED','该任务已取消或合并，请选择有效任务。',target)

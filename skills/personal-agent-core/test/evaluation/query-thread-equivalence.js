@@ -27,7 +27,7 @@ export async function verifyThreadReads() {
         const args = { type, query, limit: 3, offset: 1 }
         await compare('list', args, service.memory.list(args))
       }
-      for (const args of [{ objective:'orchid' }, { sessionTaskId:f.taskIds[0] }, { sessionId:f.sessionRefId }, { objective:'nonexistentquasar' }]) {
+      for (const args of [{ objective:'orchid', query:'orchid' }, { sessionTaskId:f.taskIds[0] }, { sessionId:f.sessionRefId }, { objective:'nonexistentquasar', query:'nonexistentquasar' }]) {
         await compare('discover', args, discoverExecutionTargets(service, args))
       }
       await compare('get', { historyMessageId:'pending-01' }, service.ledger.history.message('pending-01'))

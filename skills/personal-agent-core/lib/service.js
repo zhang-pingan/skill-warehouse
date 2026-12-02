@@ -7,7 +7,7 @@ import { BackgroundJobs } from './background-jobs.js'
 import { executionEvaluation } from './evaluation.js'
 import { criteriaOf, requireCriteria } from './acceptance.js'
 import { resolveWorkerPolicy, migrateWorkerSettings, WORKER_PRIORITIES } from './worker-policy.js'
-import { discoverExecutionTargets } from './execution-discovery.js'
+import { discoverExecutionTargets, requireExecutionQuery, usesExecutionSearch } from './execution-discovery.js'
 import { resolveExecutionIntent, inspectNativeTarget, inspectTaskAdmission, associateExecutionTask } from './execution-flow.js'
 import { AnalysisRuns } from './analysis-runs.js'
 import { backgroundLanguage } from './session-history.js'
@@ -1264,9 +1264,11 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     return params
   }
 
-  executionRequestFingerprint(args, { codexMutationAuthority = false, callerWorkspaceRoot = null, agent = null } = {}) {
+  executionRequestFingerprint(args, { codexMutationAuthority = false, callerWorkspaceRoot = null, agent = null, query } = {}) {
     const fields = ['intent','sessionAction','sessionChangeQuote','sessionTaskId','sessionId','sourceSystem','newTask','requestId','objective','taskId','stepId','projectId','workspacePath','worker','provider','agentPreset','model','modelProvider','effort','personality','developerInstructions','constraints','acceptance','requiredArtifacts','requestedCapabilities','mutatesWorkspace','forceNew','forceFork','kind','relevantPaths']
-    return sha256(JSON.stringify({ request: Object.fromEntries(fields.map(key => [key, args[key] ?? null])), authority: codexMutationAuthority ? 'operator' : 'restricted', callerWorkspaceRoot, sessionId: agent?.session?.id ?? null }))
+    const request = Object.fromEntries(fields.map(key => [key, args[key] ?? null]))
+    if (query !== undefined) request.query = query
+    return sha256(JSON.stringify({ request, authority: codexMutationAuthority ? 'operator' : 'restricted', callerWorkspaceRoot, sessionId: agent?.session?.id ?? null }))
   }
 
   async executeObjective(args, { codexMutationAuthority = false, callerWorkspaceRoot = null, agent = null, signal = null } = {}) {
@@ -1274,16 +1276,34 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     const normalized = { ...args, requestId: args.requestId || newId('request') }
     const requestId = cleanText(normalized.requestId, 500)
     if (!requestId) throw new Error('requestId must not be empty')
-    const keyFingerprint = this.executionRequestFingerprint(normalized, { codexMutationAuthority, callerWorkspaceRoot, agent })
+    const authority = { codexMutationAuthority, callerWorkspaceRoot, agent }
     const key = `${codexMutationAuthority ? 'operator' : 'restricted'}:${agent?.session?.id ?? 'operator'}:${requestId}`
+    const dedupeKey = `worker-request:${key}`
+    const readPrior = triggerId => {
+      const prior = this.nativeRequestResult(triggerId)
+      if (prior) return { ...prior, result: parseJson(this.database.db.prepare('SELECT result_json FROM execution_results WHERE execution_id=?').get(prior.executionId)?.result_json, null) }
+      return null
+    }
+    const usesQuery = usesExecutionSearch(this, normalized)
+    if (usesQuery && !this.executingRequests.has(key)) {
+      const previous = this.database.db.prepare('SELECT trigger_id,content_hash FROM triggers WHERE dedupe_key=?').get(dedupeKey)
+      // The old fingerprint lacked the query. Use it only to return an existing execution.
+      if (previous?.content_hash === sha256(this.executionRequestFingerprint(normalized, authority))) {
+        const prior = readPrior(previous.trigger_id)
+        if (prior) return prior
+      }
+    }
+    const query = usesQuery ? requireExecutionQuery(normalized.query) : undefined
+    if (usesQuery) normalized.query = query
+    const keyFingerprint = this.executionRequestFingerprint(normalized, { ...authority, query })
     if (this.executingRequests.has(key)) {
       const pending = this.executingRequests.get(key)
       if (pending.requestFingerprint !== keyFingerprint) throw new Error('Request id is already bound to a different payload or authority scope')
       return pending
     }
-    const triggerId = this.ledger.recordTrigger({ kind: 'execute', sourceSessionRefId: this.bindCurrentSession(null, agent)?.sessionRefId ?? null, sourceMessageId: normalized.sourceMessageId ?? null, content: keyFingerprint, dedupeKey: `worker-request:${key}` })
-    const prior = this.nativeRequestResult(triggerId)
-    if (prior) return {...prior,result:parseJson(this.database.db.prepare('SELECT result_json FROM execution_results WHERE execution_id=?').get(prior.executionId)?.result_json,null)}
+    const triggerId = this.ledger.recordTrigger({ kind: 'execute', sourceSessionRefId: this.bindCurrentSession(null, agent)?.sessionRefId ?? null, sourceMessageId: normalized.sourceMessageId ?? null, content: keyFingerprint, dedupeKey })
+    const prior = readPrior(triggerId)
+    if (prior) return prior
     normalized._triggerId = triggerId
     const effectiveSignal = signal ? AbortSignal.any([this.workerLifetime.signal, signal]) : this.workerLifetime.signal
     const execution = this._executeObjective(normalized, { codexMutationAuthority, callerWorkspaceRoot, agent, signal: effectiveSignal }).finally(() => this.executingRequests.delete(key))

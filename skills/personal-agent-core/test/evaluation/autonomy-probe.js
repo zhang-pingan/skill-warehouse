@@ -193,7 +193,7 @@ export async function apply(ctx) {
         const main = service.mainSession
         service.mainSession = null
         try {
-          seed = await service.executeObjective({objective:input.seedObjective,requestId:randomUUID(),intent:'new',workspacePath:workspace,
+          seed = await service.executeObjective({objective:input.seedObjective,query:input.seedObjective,requestId:randomUUID(),intent:'new',workspacePath:workspace,
             modelProvider:backend==='codex'?'evaluation':selection.provider,model:selection.model,mutatesWorkspace:false,
             acceptance:['Return exact source aggregation while preserving source.json.']},{agent:target.agent,signal})
           for (;;) {

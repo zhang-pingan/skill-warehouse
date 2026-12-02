@@ -36,7 +36,7 @@ test('assistant session context uses the native instruction projection without b
   assert.equal(message.role, 'user')
   assert.equal(message.source.kind, 'agent-instructions')
   assert.equal(message.source.form, 'instructions')
-  assert.deepEqual(message.source.changes, [{ action: 'add', scope: 'session', path: 'personal-assistant/v2' }])
+  assert.deepEqual(message.source.changes, [{ action: 'add', scope: 'session', path: 'personal-assistant/v3' }])
   assert.equal(message.content[0].type, 'text')
   assert.equal(message.content[0].text, ASSISTANT_CONTEXT)
   assert.match(ASSISTANT_CONTEXT, /personal_agent/)
