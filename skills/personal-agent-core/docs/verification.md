@@ -89,3 +89,5 @@ Codex 目录回归覆盖旧目录已经不存在时指定新目录仍续接同�
 微信集成探针通过真实 Harness 的归档、命名、Session 和 projection 接口清理其隔离主会话，核对旧名称带编号、新名称固定、重复获取不增加事件、空白对话只带一份助理说明、记忆和微信授权及接收游标保留，并确认原生空白视图修改模式后能在接入前恢复标准模式。UI 检查在真实设置页编辑名称、取消及确认清空、加载与结果状态、重开页面、明暗主题和窄容器换行。用户数据清理必须获得明确授权后由该按钮触发，隔离探针不能代替真实数据清理结果。
 
 工作目录策略测试使用 `test/worker-workspace.test.js`、`test/execution-flow.test.js` 和 `test/client-settings.test.js`，覆盖两类 worker 的空白名单和非空白名单、原生有效目录续接、禁止目录不派发、符号链接、默认目录来源、Codex 日期及重名目录分配、创建前拒绝与取消、即时保存和重启后保留设置。真实 flow probe 同时验证 DSH 使用框架默认工作区，及白名单拒绝时不新增原生执行。Codex 默认目录配置通过原生 App Server 只读接口核验，单元夹具不向日常会话派发消息。
+
+`test/evaluation/message-preview-ranking.test.js` 验证任务内完整词和弱片段分级、查询权重、少量命中排序、完整短语与覆盖保护、遮蔽来源、SQLite 二进制 ID 顺序、线程响应及 route/execute 的实际关联输入。`expected/message-previews.json` 固定搜索片段和关联视图，`message-preview-run.js` 对照实际入口，`message-preview-model.js` 记录有预算的真实模型取证，`message-preview-long-task.js` 分别测量长任务搜索和候选发现；结果范围见 [R-025](../test/evaluation/docs/retrieval-validation.md#r-025-任务内消息的强弱词分级与查询词权重排序)。

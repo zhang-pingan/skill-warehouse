@@ -1,0 +1,201 @@
+diff --git a/skills/personal-agent-core/lib/fts.js b/skills/personal-agent-core/lib/fts.js
+index d054ec2..6f727d1 100644
+--- a/skills/personal-agent-core/lib/fts.js
++++ b/skills/personal-agent-core/lib/fts.js
+@@ -237,26 +237,28 @@ export function compileLexicalSearch(query, names = [], topics = []) {
+     }
+     return matched
+   }
++  const rankTerms = (matched, metadataTerms = []) => {
++    let explicitCount = 0
++    let supplementalCount = 0
++    let fragmentScore = 0
++    for (const term of matched) {
++      if (explicit.has(term)) explicitCount++
++      else if (!fragments.has(term)) supplementalCount++
++      else {
++        const parents = fragments.get(term)
++        if (parents.some(parent => matched.has(parent.term))) continue
++        fragmentScore += Math.max(...parents.map(parent => parent.weight))
++      }
++    }
++    const weakCount = minimum === null ? 0 : weakTerms.filter(term => matched.has(term)).length
++    return { explicitCount, supplementalCount, fragmentScore, weakCount, metadataCount: metadataTerms.filter(term => explicit.has(term)).length }
++  }
+   return {
+-    fullTerms, supplemental, fragments, topics, weakTerms, matchNormalized,
++    fullTerms, supplemental, fragments, topics, weakTerms, matchNormalized, rankTerms,
+     match: text => matchNormalized(normalizeSearchText(text)),
+     minimum,
+     rank(row, matched, metadataTerms) {
+-      let explicitCount = 0
+-      let supplementalCount = 0
+-      let fragmentScore = 0
+-      for (const term of matched) {
+-        if (explicit.has(term)) explicitCount++
+-        else if (!fragments.has(term)) supplementalCount++
+-        else {
+-          const parents = fragments.get(term)
+-          if (parents.some(parent => matched.has(parent.term))) continue
+-          fragmentScore += Math.max(...parents.map(parent => parent.weight))
+-        }
+-      }
+-      const metadataCount = metadataTerms.filter(term => explicit.has(term)).length
+-      const weakCount = minimum === null ? 0 : weakTerms.filter(term => matched.has(term)).length
+-      return { explicitCount, supplementalCount, fragmentScore, weakCount, metadataCount }
++      return rankTerms(matched, metadataTerms)
+     },
+     matchesSupplementary(text) {
+       const value = normalizeSearchText(text)
+diff --git a/skills/personal-agent-core/lib/session-history.js b/skills/personal-agent-core/lib/session-history.js
+index 22a68e5..f08c680 100644
+--- a/skills/personal-agent-core/lib/session-history.js
++++ b/skills/personal-agent-core/lib/session-history.js
+@@ -1,6 +1,6 @@
+ import { gzipSync, gunzipSync } from 'node:zlib'
+ import { nowIso, sha256, stableId } from './ids.js'
+-import { searchTerms, normalizeSearchText, compileHistoryMatchRank, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview, resolveQueryWeights } from './fts.js'
++import { searchTerms, normalizeSearchText, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview, resolveQueryWeights } from './fts.js'
+ import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
+ import { historySearchInfo, historyTaskMatch, historyLanePage } from './history-search-info.js'
+
+@@ -205,7 +205,7 @@ export class SessionHistory {
+     const search = hasQuery ? compileHistorySearch(query, _executionNames ?? [], queryWeights) : null
+     const previewTerms = search ? searchTerms(query) : []
+     const fullTerms = new Set(search?.fullTerms)
+-    const rankEvidence = (_matchPreviews || _includeMatchedIds) && search ? compileHistoryMatchRank(query, previewTerms) : null
++    const rankEvidence = (_matchPreviews || _includeMatchedIds) && search
+     const clauses = ['1'], params=[]
+     limit=_window||Math.min(200,Math.max(1,Number(limit)||50));offset=Math.max(0,Number(offset)||0)
+     if(state){clauses.push('t.state=?');params.push(state)}
+@@ -245,7 +245,45 @@ export class SessionHistory {
+       }
+     }
+     // Use SQLite BINARY message-ID order and FTS rowid to break evidence ties.
+-    const compareHits = (a, b) => Buffer.compare(Buffer.from(a.message_id), Buffer.from(b.message_id)) || a.rowid - b.rowid
++    const compareHits = (a, b) => {
++      const left = a.message_id, right = b.message_id
++      if (left === right) return a.rowid - b.rowid
++      // BMP code-unit order matches UTF-8 bytes; surrogate-containing IDs need byte comparison.
++      return !/[\uD800-\uDFFF]/.test(left) && !/[\uD800-\uDFFF]/.test(right)
++        ? left < right ? -1 : 1
++        : Buffer.compare(Buffer.from(left), Buffer.from(right)) || a.rowid - b.rowid
++    }
++    const ranks = new Map()
++    const evidenceWeights = sort !== 'recent' && search?.queryWeights ? new Map(search.queryWeights.map(({ term, weight }) => [term, weight])) : null
++    const fillEvidenceRank = (rank, matched, queryPhrase, local) => {
++      let explicitCount = 0
++      let queryWeight = 0
++      for (const term of matched) if (fullTerms.has(term)) {
++        explicitCount++
++        queryWeight += evidenceWeights?.get(term) ?? 1
++      }
++      rank.explicitCount = explicitCount
++      rank.literal = queryPhrase
++      rank.queryWeight = queryWeight
++      rank.fragmentScore = search.fragments.size ? search.rankTerms(new Set(matched)).fragmentScore : 0
++      rank.coverage = local?.coverage ?? explicitCount
++      rank.width = local?.coverage >= 2 ? local.width : Infinity
++      return rank
++    }
++    const scoreHit = hit => {
++      if (hit.evidenceRank) return hit.evidenceRank
++      let rank = ranks.get(hit.rowid)
++      if (!rank) {
++        rank = fillEvidenceRank({}, hit.matchedTerms, hit.queryPhrase, hit.localRank)
++        ranks.set(hit.rowid, rank)
++      }
++      return rank
++    }
++    const compareEvidenceRanks = (left, right) => right.explicitCount - left.explicitCount || Number(right.literal) - Number(left.literal) ||
++      right.queryWeight - left.queryWeight || right.fragmentScore - left.fragmentScore || right.coverage - left.coverage ||
++      (left.width === right.width ? 0 : left.width - right.width)
++    const compareEvidence = (a, b) => compareEvidenceRanks(scoreHit(a), scoreHit(b)) || compareHits(a, b)
++    const currentRank = {}, currentHit = { message_id: '', rowid: 0 }
+     const readOriginal = needsRaw && this.db.prepare(`SELECT source_text(b.content,b.compressed,b.content_hash) AS text
+       FROM evidence e JOIN source_blobs b USING(content_hash) WHERE e.evidence_id=? AND e.redaction_state='none'`)
+     const indexedExceptions = needsRaw ? new Map(this.db.prepare(`SELECT evidence_id,redaction_state
+@@ -264,6 +302,7 @@ export class SessionHistory {
+       if (!matched) continue
+       const local = search.localRank?.(normalized, true)
+       const queryPhrase = local?.literal ?? search.matchesQueryPhrase(normalized, true)
++      if (_includeMatchedIds && rankEvidence) fillEvidenceRank(currentRank, matched, queryPhrase, local)
+
+       for (const message of owners) {
+         const owner = candidates.get(message.session_task_id)
+@@ -272,21 +311,38 @@ export class SessionHistory {
+           owner.local = { ...local, evidenceId: message.evidence_id }
+         }
+         owner.count++
+-        const keep = !_includeMatchedIds || _matchPreviews || owner.matches.length === 0 || matched.some(term => !owner.rawTerms?.has(term))
+         for (const term of matched) {
+           owner.terms.add(term)
+-          if (_includeMatchedIds) (owner.rawTerms ??= new Set()).add(term)
+-          else if (!_matchPreviews && fullTerms.has(term)) {
++          if (_includeMatchedIds) {
++            (owner.rawTerms ??= new Set()).add(term)
++            if (fullTerms.has(term) && !(owner.termEvidence ??= new Map()).has(term)) owner.termEvidence.set(term, message.evidence_id)
++          } else if (!_matchPreviews && fullTerms.has(term)) {
+             (owner.rawTerms ??= new Set()).add(term)
+             if (!(owner.termEvidence ??= new Map()).has(term)) owner.termEvidence.set(term, message.evidence_id)
+           }
+         }
+-        if (!keep) continue
+-        message.rowid = hit.rowid
+-        if (previewTerms.length === fullTerms.size) message.localRank = local
+-        message.matchedTerms = matched
+-        message.text = original
+-        owner.matches.push(message)
++        if (_includeMatchedIds && rankEvidence) {
++          // Sorted greedy coverage selects only a term's best message; all later messages still compete.
++          const best = owner.bestMatches ??= new Map()
++          currentHit.message_id = message.message_id
++          currentHit.rowid = hit.rowid
++          let retained
++          for (const term of matched) {
++            const prior = best.get(term)
++            if (!prior || (compareEvidenceRanks(currentRank, prior.evidenceRank) || compareHits(currentHit, prior)) < 0) {
++              retained ??= { message_id: message.message_id, evidence_id: message.evidence_id, occurred_at: message.occurred_at,
++                rowid: hit.rowid, matchedTerms: matched, text: original, evidenceRank: { ...currentRank } }
++              best.set(term, retained)
++            }
++          }
++        } else {
++          message.rowid = hit.rowid
++          message.localRank = local
++          message.queryPhrase = queryPhrase
++          message.matchedTerms = matched
++          message.text = original
++          owner.matches.push(message)
++        }
+         if (!_matchPreviews && !_includeMatchedIds) {
+           owner.matches.sort(compareHits)
+           if (owner.matches.length > 5) owner.matches.pop()
+@@ -347,16 +403,6 @@ export class SessionHistory {
+     }
+     const page = records.slice(offset, offset + limit)
+     const phrase = _matchPreviews && search && compileHistoryPreviewPhrase(query)
+-    const ranks = new Map()
+-    const scoreHit = hit => {
+-      if (!ranks.has(hit.rowid)) ranks.set(hit.rowid, previewTerms.length === fullTerms.size && hit.localRank ? hit.localRank : rankEvidence(hit.text))
+-      return ranks.get(hit.rowid)
+-    }
+-    const compareEvidence = (a, b) => {
+-      const left = scoreHit(a), right = scoreHit(b)
+-      return Number(right.literal) - Number(left.literal) || right.coverage - left.coverage ||
+-        (left.width === right.width ? 0 : left.width - right.width) || compareHits(a, b)
+-    }
+     const previews = new Map()
+     if (search) for (const [index, record] of page.entries()) {
+       const candidate = candidates.get(record.id)
+@@ -370,8 +416,8 @@ export class SessionHistory {
+       Object.assign(record, historyTaskMatch(search, candidate, taskRanks.get(record.id)))
+       record.relevance.rank = offset + index + 1
+       record.relevance.order = sort === 'recent' ? 'recent' : 'relevance'
+-      const hits = candidate.matches
+-      if (_matchPreviews || _includeMatchedIds) hits.sort(rankEvidence && (hits.length > 5 || _includeMatchedIds) ? compareEvidence : compareHits)
++      const hits = _includeMatchedIds && rankEvidence ? [...new Set(candidate.bestMatches?.values())] : candidate.matches
++      if (_matchPreviews || _includeMatchedIds) hits.sort(rankEvidence ? compareEvidence : compareHits)
+       const selected = []
+       const covered = new Set()
+       for (const hit of hits) {

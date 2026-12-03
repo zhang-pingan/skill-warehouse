@@ -1,0 +1,522 @@
+[
+  {
+    "kind": "strong",
+    "lane": "history",
+    "ids": [
+      "preview-explore-0-strong-m07",
+      "preview-explore-0-strong-m00",
+      "preview-explore-0-strong-m01",
+      "preview-explore-0-strong-m02",
+      "preview-explore-0-strong-m03"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_5913aa95bed67887f3e1279b9ef456c9",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation"
+        ],
+        "snippet": "reconciliation: keep the documented setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation"
+        ]
+      },
+      {
+        "evidenceId": "evidence_1d78bbbae1da5161e5ed557e931650ac",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 0.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      },
+      {
+        "evidenceId": "evidence_cf399b9c6e86eef66a3ee790f2fdc54c",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 1.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      },
+      {
+        "evidenceId": "evidence_9afeca59a708190a877be815952af7b4",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 2.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      },
+      {
+        "evidenceId": "evidence_1161fa22f8a8470f97c078f5b0fba315",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 3.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      }
+    ],
+    "associationEvidence": null
+  },
+  {
+    "kind": "strong",
+    "lane": "memory",
+    "ids": [
+      "preview-explore-0-strong-m07",
+      "preview-explore-0-strong-m00",
+      "preview-explore-0-strong-m01",
+      "preview-explore-0-strong-m02",
+      "preview-explore-0-strong-m03"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_5913aa95bed67887f3e1279b9ef456c9",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation"
+        ],
+        "snippet": "reconciliation: keep the documented setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation"
+        ]
+      },
+      {
+        "evidenceId": "evidence_1d78bbbae1da5161e5ed557e931650ac",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 0.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      },
+      {
+        "evidenceId": "evidence_cf399b9c6e86eef66a3ee790f2fdc54c",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 1.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      },
+      {
+        "evidenceId": "evidence_9afeca59a708190a877be815952af7b4",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 2.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      },
+      {
+        "evidenceId": "evidence_1161fa22f8a8470f97c078f5b0fba315",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 3.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      }
+    ],
+    "associationEvidence": null
+  },
+  {
+    "kind": "strong",
+    "lane": "discover",
+    "ids": [
+      "preview-explore-0-strong-m07",
+      "preview-explore-0-strong-m00"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_5913aa95bed67887f3e1279b9ef456c9",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation"
+        ],
+        "snippet": "reconciliation: keep the documented setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation"
+        ]
+      },
+      {
+        "evidenceId": "evidence_1d78bbbae1da5161e5ed557e931650ac",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [],
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 0.",
+        "snippetTruncated": false,
+        "snippetTerms": []
+      }
+    ],
+    "associationEvidence": [
+      {
+        "evidenceId": "evidence_5913aa95bed67887f3e1279b9ef456c9",
+        "snippet": "reconciliation: keep the documented setting.",
+        "truncated": false
+      },
+      {
+        "evidenceId": "evidence_1d78bbbae1da5161e5ed557e931650ac",
+        "snippet": "费用 / 用币 / 币种 / 种规 / 规则 Reference 0.",
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "kind": "small",
+    "lane": "history",
+    "ids": [
+      "preview-explore-0-small-m02",
+      "preview-explore-0-small-m00",
+      "preview-explore-0-small-m01"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_4e988e6f5238b0566ccb792836925898",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation"
+        ],
+        "snippet": "reconciliation: use the documented setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation"
+        ]
+      },
+      {
+        "evidenceId": "evidence_3180daf52b6d85fdd9c465a0e70c4695",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "note"
+        ],
+        "snippet": "note: a separate discussion. Reference 0.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "note"
+        ]
+      },
+      {
+        "evidenceId": "evidence_f49a6d79650a5669196374c30ed8b265",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "note"
+        ],
+        "snippet": "note: a separate discussion. Reference 1.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "note"
+        ]
+      }
+    ],
+    "associationEvidence": null
+  },
+  {
+    "kind": "small",
+    "lane": "memory",
+    "ids": [
+      "preview-explore-0-small-m02",
+      "preview-explore-0-small-m00",
+      "preview-explore-0-small-m01"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_4e988e6f5238b0566ccb792836925898",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation"
+        ],
+        "snippet": "reconciliation: use the documented setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation"
+        ]
+      },
+      {
+        "evidenceId": "evidence_3180daf52b6d85fdd9c465a0e70c4695",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "note"
+        ],
+        "snippet": "note: a separate discussion. Reference 0.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "note"
+        ]
+      },
+      {
+        "evidenceId": "evidence_f49a6d79650a5669196374c30ed8b265",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "note"
+        ],
+        "snippet": "note: a separate discussion. Reference 1.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "note"
+        ]
+      }
+    ],
+    "associationEvidence": null
+  },
+  {
+    "kind": "small",
+    "lane": "discover",
+    "ids": [
+      "preview-explore-0-small-m02",
+      "preview-explore-0-small-m00"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_4e988e6f5238b0566ccb792836925898",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation"
+        ],
+        "snippet": "reconciliation: use the documented setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation"
+        ]
+      },
+      {
+        "evidenceId": "evidence_3180daf52b6d85fdd9c465a0e70c4695",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "note"
+        ],
+        "snippet": "note: a separate discussion. Reference 0.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "note"
+        ]
+      }
+    ],
+    "associationEvidence": [
+      {
+        "evidenceId": "evidence_4e988e6f5238b0566ccb792836925898",
+        "snippet": "reconciliation: use the documented setting.",
+        "truncated": false
+      },
+      {
+        "evidenceId": "evidence_3180daf52b6d85fdd9c465a0e70c4695",
+        "snippet": "note: a separate discussion. Reference 0.",
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "kind": "late-phrase",
+    "lane": "history",
+    "ids": [
+      "preview-explore-0-late-phrase-m07",
+      "preview-explore-0-late-phrase-m00",
+      "preview-explore-0-late-phrase-m01",
+      "preview-explore-0-late-phrase-m02",
+      "preview-explore-0-late-phrase-m03"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_327b81fe2153fc5c441f9777f58312b4",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "reconciliation note optional: use the recorded setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      },
+      {
+        "evidenceId": "evidence_a5863dd8879df350d989645557363ede",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "note, reconciliation, optional: a separate discussion. Reference 0.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      },
+      {
+        "evidenceId": "evidence_712b280e01e9fa7cf4904e4d719f225c",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "note, reconciliation, optional: a separate discussion. Reference 1.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      },
+      {
+        "evidenceId": "evidence_3274dadc1e3a02148c46b9e182ed2b97",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "note, reconciliation, optional: a separate discussion. Reference 2.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      },
+      {
+        "evidenceId": "evidence_0e7a904de73f65c4dd9dec32f6f94e55",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "note, reconciliation, optional: a separate discussion. Reference 3.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      }
+    ],
+    "associationEvidence": null
+  },
+  {
+    "kind": "late-phrase",
+    "lane": "memory",
+    "ids": [
+      "preview-explore-0-late-phrase-m07",
+      "preview-explore-0-late-phrase-m00",
+      "preview-explore-0-late-phrase-m01",
+      "preview-explore-0-late-phrase-m02",
+      "preview-explore-0-late-phrase-m03"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_327b81fe2153fc5c441f9777f58312b4",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "reconciliation note optional: use the recorded setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      },
+      {
+        "evidenceId": "evidence_a5863dd8879df350d989645557363ede",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "note, reconciliation, optional: a separate discussion. Reference 0.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      },
+      {
+        "evidenceId": "evidence_712b280e01e9fa7cf4904e4d719f225c",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "note, reconciliation, optional: a separate discussion. Reference 1.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      },
+      {
+        "evidenceId": "evidence_3274dadc1e3a02148c46b9e182ed2b97",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "note, reconciliation, optional: a separate discussion. Reference 2.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      },
+      {
+        "evidenceId": "evidence_0e7a904de73f65c4dd9dec32f6f94e55",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "note, reconciliation, optional: a separate discussion. Reference 3.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      }
+    ],
+    "associationEvidence": null
+  },
+  {
+    "kind": "late-phrase",
+    "lane": "discover",
+    "ids": [
+      "preview-explore-0-late-phrase-m07"
+    ],
+    "matches": [
+      {
+        "evidenceId": "evidence_327b81fe2153fc5c441f9777f58312b4",
+        "occurredAt": "2026-10-01T00:00:00Z",
+        "matchedTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ],
+        "snippet": "reconciliation note optional: use the recorded setting.",
+        "snippetTruncated": false,
+        "snippetTerms": [
+          "reconciliation",
+          "note",
+          "optional"
+        ]
+      }
+    ],
+    "associationEvidence": [
+      {
+        "evidenceId": "evidence_327b81fe2153fc5c441f9777f58312b4",
+        "snippet": "reconciliation note optional: use the recorded setting.",
+        "truncated": false
+      }
+    ]
+  }
+]

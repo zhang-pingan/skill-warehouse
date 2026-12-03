@@ -237,26 +237,28 @@ export function compileLexicalSearch(query, names = [], topics = []) {
     }
     return matched
   }
+  const rankTerms = (matched, metadataTerms = []) => {
+    let explicitCount = 0
+    let supplementalCount = 0
+    let fragmentScore = 0
+    for (const term of matched) {
+      if (explicit.has(term)) explicitCount++
+      else if (!fragments.has(term)) supplementalCount++
+      else {
+        const parents = fragments.get(term)
+        if (parents.some(parent => matched.has(parent.term))) continue
+        fragmentScore += Math.max(...parents.map(parent => parent.weight))
+      }
+    }
+    const weakCount = minimum === null ? 0 : weakTerms.filter(term => matched.has(term)).length
+    return { explicitCount, supplementalCount, fragmentScore, weakCount, metadataCount: metadataTerms.filter(term => explicit.has(term)).length }
+  }
   return {
-    fullTerms, supplemental, fragments, topics, weakTerms, matchNormalized,
+    fullTerms, supplemental, fragments, topics, weakTerms, matchNormalized, rankTerms,
     match: text => matchNormalized(normalizeSearchText(text)),
     minimum,
     rank(row, matched, metadataTerms) {
-      let explicitCount = 0
-      let supplementalCount = 0
-      let fragmentScore = 0
-      for (const term of matched) {
-        if (explicit.has(term)) explicitCount++
-        else if (!fragments.has(term)) supplementalCount++
-        else {
-          const parents = fragments.get(term)
-          if (parents.some(parent => matched.has(parent.term))) continue
-          fragmentScore += Math.max(...parents.map(parent => parent.weight))
-        }
-      }
-      const metadataCount = metadataTerms.filter(term => explicit.has(term)).length
-      const weakCount = minimum === null ? 0 : weakTerms.filter(term => matched.has(term)).length
-      return { explicitCount, supplementalCount, fragmentScore, weakCount, metadataCount }
+      return rankTerms(matched, metadataTerms)
     },
     matchesSupplementary(text) {
       const value = normalizeSearchText(text)
