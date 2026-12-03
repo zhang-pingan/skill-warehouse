@@ -1,0 +1,214 @@
+[
+  {
+    "kind": "phrase",
+    "action": "search_history",
+    "raw": {
+      "id": "raw-explore-0-phrase-m00",
+      "historyMessageId": "raw-explore-0-phrase-m00",
+      "type": "raw-hit",
+      "state": "unprocessed",
+      "content": "invoice rounding: RULE_explore_0 is the adopted rule.",
+      "evidenceId": "evidence_8169f8c0bc976e45e5ed5d7aa069335a",
+      "sessionId": "raw-explore-0-phrase-session",
+      "sourceSystem": "dsh",
+      "recordedAt": "2026-08-01T00:00:00Z",
+      "matchedTerms": [
+        "invoice",
+        "rounding"
+      ],
+      "snippetTruncated": false,
+      "missingTerms": [],
+      "match": {
+        "origin": "unassigned-source",
+        "extent": "all-terms",
+        "supplementalNames": [],
+        "weakTerms": [],
+        "topicTerms": []
+      },
+      "relevance": {
+        "order": "relevance",
+        "rank": 1,
+        "full": 2,
+        "expression": "query-phrase",
+        "supplemental": 0,
+        "weak": 0,
+        "local": {
+          "coverage": 2,
+          "width": null
+        }
+      },
+      "preview": {
+        "coveredTerms": [
+          "invoice",
+          "rounding"
+        ],
+        "unshownTerms": [],
+        "truncated": false
+      },
+      "next": {
+        "action": "memory_get",
+        "historyMessageId": "raw-explore-0-phrase-m00",
+        "projectId": "<fixture-project>"
+      }
+    }
+  },
+  {
+    "kind": "phrase",
+    "action": "memory_search",
+    "raw": {
+      "id": "raw-explore-0-phrase-m00",
+      "historyMessageId": "raw-explore-0-phrase-m00",
+      "type": "raw-hit",
+      "state": "unprocessed",
+      "content": "invoice rounding: RULE_explore_0 is the adopted rule.",
+      "evidenceId": "evidence_8169f8c0bc976e45e5ed5d7aa069335a",
+      "sessionId": "raw-explore-0-phrase-session",
+      "sourceSystem": "dsh",
+      "recordedAt": "2026-08-01T00:00:00Z",
+      "matchedTerms": [
+        "invoice",
+        "rounding"
+      ],
+      "snippetTruncated": false,
+      "missingTerms": [],
+      "match": {
+        "origin": "unassigned-source",
+        "extent": "all-terms",
+        "supplementalNames": [],
+        "weakTerms": [],
+        "topicTerms": []
+      },
+      "relevance": {
+        "order": "relevance",
+        "rank": 1,
+        "full": 2,
+        "expression": "query-phrase",
+        "supplemental": 0,
+        "weak": 0,
+        "local": {
+          "coverage": 2,
+          "width": null
+        }
+      },
+      "preview": {
+        "coveredTerms": [
+          "invoice",
+          "rounding"
+        ],
+        "unshownTerms": [],
+        "truncated": false
+      },
+      "next": {
+        "action": "memory_get",
+        "historyMessageId": "raw-explore-0-phrase-m00",
+        "projectId": "<fixture-project>"
+      }
+    }
+  },
+  {
+    "kind": "snippet",
+    "action": "search_history",
+    "raw": {
+      "id": "raw-explore-0-snippet-m00",
+      "historyMessageId": "raw-explore-0-snippet-m00",
+      "type": "raw-hit",
+      "state": "unprocessed",
+      "content": "…Unrelated notes. invoice rounding: RULE_explore_0 is the adopted rule.",
+      "evidenceId": "evidence_4ba926d8dd68b3bfd7016ecf816ffd42",
+      "sessionId": "raw-explore-0-snippet-session",
+      "sourceSystem": "dsh",
+      "recordedAt": "2026-08-01T00:00:00Z",
+      "matchedTerms": [
+        "invoice",
+        "rounding"
+      ],
+      "snippetTruncated": true,
+      "missingTerms": [],
+      "match": {
+        "origin": "unassigned-source",
+        "extent": "all-terms",
+        "supplementalNames": [],
+        "weakTerms": [],
+        "topicTerms": []
+      },
+      "relevance": {
+        "order": "relevance",
+        "rank": 1,
+        "full": 2,
+        "expression": "query-phrase",
+        "supplemental": 0,
+        "weak": 0,
+        "local": {
+          "coverage": 2,
+          "width": null
+        }
+      },
+      "preview": {
+        "coveredTerms": [
+          "invoice",
+          "rounding"
+        ],
+        "unshownTerms": [],
+        "truncated": true
+      },
+      "next": {
+        "action": "memory_get",
+        "historyMessageId": "raw-explore-0-snippet-m00",
+        "projectId": "<fixture-project>"
+      }
+    }
+  },
+  {
+    "kind": "snippet",
+    "action": "memory_search",
+    "raw": {
+      "id": "raw-explore-0-snippet-m00",
+      "historyMessageId": "raw-explore-0-snippet-m00",
+      "type": "raw-hit",
+      "state": "unprocessed",
+      "content": "…Unrelated notes. invoice rounding: RULE_explore_0 is the adopted rule.",
+      "evidenceId": "evidence_4ba926d8dd68b3bfd7016ecf816ffd42",
+      "sessionId": "raw-explore-0-snippet-session",
+      "sourceSystem": "dsh",
+      "recordedAt": "2026-08-01T00:00:00Z",
+      "matchedTerms": [
+        "invoice",
+        "rounding"
+      ],
+      "snippetTruncated": true,
+      "missingTerms": [],
+      "match": {
+        "origin": "unassigned-source",
+        "extent": "all-terms",
+        "supplementalNames": [],
+        "weakTerms": [],
+        "topicTerms": []
+      },
+      "relevance": {
+        "order": "relevance",
+        "rank": 1,
+        "full": 2,
+        "expression": "query-phrase",
+        "supplemental": 0,
+        "weak": 0,
+        "local": {
+          "coverage": 2,
+          "width": null
+        }
+      },
+      "preview": {
+        "coveredTerms": [
+          "invoice",
+          "rounding"
+        ],
+        "unshownTerms": [],
+        "truncated": true
+      },
+      "next": {
+        "action": "memory_get",
+        "historyMessageId": "raw-explore-0-snippet-m00",
+        "projectId": "<fixture-project>"
+      }
+    }
+  }
+]

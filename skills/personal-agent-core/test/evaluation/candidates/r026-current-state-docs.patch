@@ -1,0 +1,50 @@
+diff --git a/skills/personal-agent-core/README.md b/skills/personal-agent-core/README.md
+index 885f4d6..ca9ce29 100644
+--- a/skills/personal-agent-core/README.md
++++ b/skills/personal-agent-core/README.md
+@@ -27,9 +27,9 @@ Importers read all eligible DSH and enabled Codex history into a staged message
+
+ Each changed task version binds its title, goal, summary, state and source hashes, and is extracted with its summary and original message excerpts. Source-read and chunk-preparation failures consume a bounded task attempt and remain visible in queue errors. Empty valid output completes that version. Exact quotes, identifiers and entity references are checked before candidates and task links are published. Invalid fields, malformed JSON, empty text and oversized model responses retry the current chunk with diagnostic feedback within `memoryExtractionRetryLimit`; validated chunks are reused within the same run, and the complete version publishes atomically. Reusable entities and memories retain their existing identity; new model output is forced to candidate even if the response supplies a trusted state. Deleting a task or source invalidates in-flight snapshots, resets retries for the revised session and refreshes surviving task versions. Sources retain their original text and location. Background requests append the configured output-language instruction; the main conversation does not consume this setting.
+
+-`search_history` returns historical task pages with grouped raw matches, source activity, filters and coverage. `memory_search` has a separate `sessionTasks` group; `tasks` still means the execution ledger. Its `historyPage` reports totals, `hasMore` and `nextOffset` for task and supplementary-source lanes; pass `nextOffset` as `offset` to continue those lanes. Pass `memoryPage.nextOffset` as `memoryOffset` to continue the verified memory results. The default size and maximum for each result group are configurable in the memory settings. Entities, relations and ledger tasks return their own first batch. `memory_get` reads a task, paged messages, individual sources or surrounding conversation. Supply both `sessionTaskId` and `evidenceId` to read the exact source within a historical task. If the source is unavailable for that task, the tool reports `HISTORY_TASK_EVIDENCE_NOT_FOUND`. Single-ID reads and `get_task` return `null` for missing records. `list_steps` returns an array, including an empty array. These are valid tool results. Source reads work identically for hot and gzip-archived bodies. Relevance does not depend on storage temperature.
++`search_history` returns historical task pages with grouped raw matches, source activity, filters and coverage. `memory_search` has a separate `sessionTasks` group; `tasks` still means the execution ledger. Its `historyPage` reports totals, `hasMore` and `nextOffset` for task and supplementary-source lanes; pass `nextOffset` as `offset` to continue those lanes. Pass `memoryPage.nextOffset` as `memoryOffset` to continue the verified memory results. The default size and maximum for each result group are configurable in the memory settings. Entities, relations and ledger tasks return their own first batch. `memory_get` reads a task, paged messages, individual sources or surrounding conversation. Supply both `sessionTaskId` and `evidenceId` to read the exact source within a historical task. If the source is unavailable for that task, the tool reports `HISTORY_TASK_EVIDENCE_NOT_FOUND`. Single-ID reads and `get_task` return `null` for missing records. `list_steps` returns an array, including an empty array. These are valid tool results. Source reads work identically for hot and gzip-archived bodies. Relevance does not depend on storage temperature. Unassigned source leads rank across all matching messages before pagination. Search excerpts prefer complete query phrases and include matching, snippet coverage and a follow-up source request; discovery keeps source prefixes and existing continuation checks.
+
+-Historical task queries and direct memory search accept optional caller-authored `queryWeights` for complete query words. They refine tied relevance levels within each group and the relevance order of owned task-message previews, preserving the existing admission and continuation checks. Direct memories retain priority over task-linked memories; see [history search](docs/history-and-knowledge.md#检索与来源读取) for validation, scoring and pagination.
++Historical task queries and direct memory search accept optional caller-authored `queryWeights` for complete query words. They refine tied relevance levels within each group and the relevance order of owned task-message previews and eligible unassigned source leads, preserving the existing admission and continuation checks. Direct memories retain priority over task-linked memories; see [history search](docs/history-and-knowledge.md#检索与来源读取) for validation, scoring and pagination.
+
+ Memory search can combine a documented alias of a linked entity with topic terms from the memory. The alias must have readable, unredacted source evidence within any requested project and source-system filters. Results cite the memory's own sources.
+
+diff --git a/skills/personal-agent-core/docs/history-and-knowledge.md b/skills/personal-agent-core/docs/history-and-knowledge.md
+index a188f83..033a242 100644
+--- a/skills/personal-agent-core/docs/history-and-knowledge.md
++++ b/skills/personal-agent-core/docs/history-and-knowledge.md
+@@ -42,13 +42,17 @@ DSH 导入用户请求、助手可见回复及工具结果，排除注入指令
+
+ 读取项目检索结果时，将同一 `projectId` 传给 `memory_get`。取证返回项目内的原文和来源定位，任务及知识详情只包含可归属的引用和关联。未知项目或指定项目内找不到记录时，工具返回相应的 404。项目筛选用于本次查询范围。
+
+-历史原文查询先筛选任务，再批量读取消息关联与活动时间，逐条扫描文字索引。共享消息分别计入所属任务。每个任务保留完整命中数与最多五条片段。未归属原文逐条读取、匹配和计数，只保留当前页。归档损坏仍报告错误。请求之间不缓存结果，修改和删除在下一次查询可见。匹配使用 Unicode 规范化、中文子串和英文词边界规则。
++历史原文查询先筛选任务，再批量读取消息关联与活动时间，逐条扫描文字索引。共享消息分别计入所属任务。每个任务保留完整命中数与最多五条片段。未归属原文逐条读取、匹配和计数。相关性排序时，以有界选择保留前 `offset+limit` 条最佳原文，再返回请求页；每条原文只读取一次。最近排序直接保留当前页，均返回完整匹配总数。归档损坏仍报告错误。请求之间不缓存结果，修改和删除在下一次查询可见。匹配使用 Unicode 规范化、中文子串和英文词边界规则。
++
++未归属原文仍要求同一条消息命中全部查询词，候选发现也可凭完整补充名称入围。默认在完整合法命中范围内，按不同完整词覆盖、完整查询短语、补充名称、调用者完整词权重、弱片段、正文局部完整词覆盖及最短跨度排序，最后沿用消息时间倒序和 SQLite BINARY 消息 ID 顺序；完整短语同级时不比较距离，少于两个局部完整词不奖励短跨度。严格全词匹配通常覆盖相同词项，权重之和也相同；权重不扩大入围范围。`search_history(sort: "recent")` 保持消息时间顺序；记忆历史组和候选发现使用各自的默认相关性查询。
++
++未归属条目返回正文的 `matchedTerms`、`missingTerms` 和 `match`，标明 `origin: "unassigned-source"`、完整词或补充名称依据；`relevance` 说明本组排名与排序依据，`preview` 区分当前片段覆盖和尚未展示的正文词项。`next` 提供 `memory_get(historyMessageId)` 原文读取请求，显式项目筛选时保留相同 `projectId`。原文补充结果使用独立的总数、偏移与下一页，处理积压和分页完成状态分别判断；它们不构成可执行任务或用户确认。
+
+ `search_history`、`memory_search` 历史任务组和 `route`、`execute` 候选发现均从当前页任务所属的合法命中消息中选择最多五条预览。消息依次按不同完整查询词覆盖、完整查询短语、调用者完整词权重之和、父词未命中时的派生片段分、240 字窗口内的完整词覆盖及最短跨度排序，命中不超过五条时也使用该顺序。相同词重复出现不加分，只有至少两个局部完整词时才比较距离。每条消息只使用自身正文，不借用任务资料或其他消息的得分。分数相同时按消息 ID 的 SQLite BINARY 顺序及索引行号取舍。`sort=recent` 保持任务时间顺序且不使用调用者权重。
+
+ 候选发现扫描全部合法命中，为每个词项保留排名最佳的消息，再对这些代表消息排序并按词项覆盖选择；后来的更优消息可以替换已有代表。完整命中数、全量词项覆盖与首个原文出处另行累计，不因预览选择缩减。相同词项不代表相同事实，完整消息仍可按任务和证据 ID 读取。
+
+-包含完整查询短语的长消息优先展示包含完整查询短语且能放入预览的最早句子。句子过长时展示短语及周边原文。没有可展示的完整短语时，优先截取查询词集中出现的段落。预览最多 240 字，省略号表示截断。可用返回的证据 ID 读取完整原文。
++搜索中的已归属消息及未归属原文，包含完整查询短语时优先展示包含该短语且能放入预览的最早句子。句子过长时展示短语及周边原文。没有可展示的完整短语时，优先截取查询词集中出现的段落。预览最多 240 字，省略号表示截断。可用返回的证据 ID 或未归属原文的 `historyMessageId` 读取完整内容。候选发现保留 240 字正文前缀，通过返回的命中与片段覆盖说明选择后续原文读取。
+
+ `memory_search` 的记忆条目用 NFKC 和小写形式查找索引中的正文、谓词和实体名称，再按完整词规则核验。全角标识符可用半角搜索，带重音的字母可用大小写形式搜索。结果和引用保留文字原样。完整词分支要求命中至少一个词且不少于不同完整查询词总数的四分之一，向上取整，即 `max(1, ceil(N/4))`；也可以达到弱片段门槛入围。重复查询词只计一次。弱门槛按可用片段数的 45% 向上取整，最低两个、最高四个；不足两个片段时不启用弱入围。完整父词已命中时不重复计算派生片段。带数字或下划线的字母标识符仍须完整命中。每条记忆返回自身的 `matchedTerms`、`missingTerms` 及 `match`，区分完整词、弱片段、主题线索与命中字段。
+
+diff --git a/skills/personal-agent-core/docs/verification.md b/skills/personal-agent-core/docs/verification.md
+index cbfe7f3..f192221 100644
+--- a/skills/personal-agent-core/docs/verification.md
++++ b/skills/personal-agent-core/docs/verification.md
+@@ -91,3 +91,5 @@ Codex 目录回归覆盖旧目录已经不存在时指定新目录仍续接同
+ 工作目录策略测试使用 `test/worker-workspace.test.js`、`test/execution-flow.test.js` 和 `test/client-settings.test.js`，覆盖两类 worker 的空白名单和非空白名单、原生有效目录续接、禁止目录不派发、符号链接、默认目录来源、Codex 日期及重名目录分配、创建前拒绝与取消、即时保存和重启后保留设置。真实 flow probe 同时验证 DSH 使用框架默认工作区，及白名单拒绝时不新增原生执行。Codex 默认目录配置通过原生 App Server 只读接口核验，单元夹具不向日常会话派发消息。
+
+ `test/evaluation/message-preview-ranking.test.js` 验证任务内完整词和弱片段分级、查询权重、少量命中排序、完整短语与覆盖保护、遮蔽来源、SQLite 二进制 ID 顺序、线程响应及 route/execute 的实际关联输入。`expected/message-previews.json` 固定搜索片段和关联视图，`message-preview-run.js` 对照实际入口，`message-preview-model.js` 记录有预算的真实模型取证，`message-preview-long-task.js` 分别测量长任务搜索和候选发现；结果范围见 [R-025](../test/evaluation/docs/retrieval-validation.md#r-025-任务内消息的强弱词分级与查询词权重排序)。
++
++`raw-relevance.test.js` 核对未归属原文全范围相关性排序、完整短语片段、全量成员与分页、严格及补充名称入围、Unicode/时间/状态/来源筛选、遮蔽与归属变化、单次正文读取和损坏归档；原文仅作为线索，route/execute 仍阻止不明目标派发。`expected/raw-relevance.json` 固定搜索/记忆原文结果及读取入口。对应成对测量、真实模型取证和独立进程资源脚本分别为 `raw-relevance-run.js`、`raw-relevance-model.js` 和 `raw-relevance-resources.js`，范围见 [R-026](../test/evaluation/docs/retrieval-validation.md#r-026-未归属原文的相关性排序与片段展示)。

@@ -23,21 +23,23 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 
 本目录根部的 JavaScript 与 JSON 文件保存执行、评分、评测自检、语料和机器可读协议；`docs/` 保存评测文档，`results/` 保存冻结证据。方案与逐步验证文档仅在任务进行期间维护；任务结束后将可持续使用的规则并入本说明及对应主题，删除临时方案和记录。
 
-后续检索实验以已应用的 R-025 任务内消息排序版为对照，桌面 profile 已于 2026-12-03 重启并核验主会话、后台状态和已填充记忆系统。生产源码身份及测量见[基线索引](baselines.json)和[R-025 应用记录](results/r-025-message-ranking/application/application.json)。最终长任务候选发现 p95 增长 10.74% 的资源门槛失败保留，用户明确授权本次应用；最终版完整三档资源复测未继续，早期规模结果仍标识各自源码。应用后 543 项检查、12 组实际注册工具、24 组模型输入及 36 次原文读取重放通过，没有新增模型或性能测量。原始 B0 与 R-024 保留用于累计和单步比较，后续影响模型、完整规模或生命周期的实验仍按相应路径在当前对照上成对重测。
+后续检索实验以已应用的 R-026 未归属原文排序与片段版为对照，桌面 profile 已于 2026-12-03 重启，主会话、后台状态和已填充记忆系统均可读取。最终源码上的排序、模型取证、完整三档规模、长原文、固定集、自然语言、查询线程和实际注册工具完成成对核验；应用后 555 项检查、12 组实际注册工具、24 组模型输入及 24 次原文读取重放通过。生产源码身份及范围见[基线索引](baselines.json)和[R-026 应用记录](results/r-026-raw-relevance/application/application.json)。受影响入口通过原 10% 资源门槛；独立的 1k 纯记忆负对照 +0.82 ms（+35.50%）单列保留。原始 B0 与 R-025 保留用于累计和单步比较，完整主会话问答、自主执行和生命周期不由本次原文取证结果推断。
 
 [R-023 查询词重要性实验](docs/retrieval-validation.md#r-023-历史任务的查询词重要性排序)使用调用模型同一次工具请求提供的 `queryWeights`，通过排序、模型收益与成本、资源和回归门槛，已正式应用。首次任务 IDF 候选因模型成本保护未通过而未应用，补丁及失败结果保留，不能与当前调用者赋权版混用。
 
 [R-024 直接记忆查询词重要性](docs/retrieval-validation.md#r-024-直接记忆的查询词重要性排序)已按用户明确授权应用并更新当前基线。排序及模型专项正向；10k 候选发现 p95 +11.18% 超过 10% 保护门槛的记录保留，未改写为通过。`memory-query-weights.test.js` 随默认检查验证该能力，应用后 535 项通过，实际注册工具与桌面数据读取核验通过。`memory-query-weight-run.js`、`memory-query-weight-model.js`、`memory-query-weight-scale.js` 分别复现排名、真实模型和三档资源，汇总由 `summarize-memory-query-weights.js` 生成；汇总中的原测量判定与用户授权的应用决定分别保存。
 
-三个消息证据实验按顺序推进。R-025 已按用户本次资源例外授权应用：专项预览 MRR 0.3111 → 1，真实模型取证 22/24 → 23/24；最终长任务候选发现 p95 +10.74% 的失败保持。应用后 543 项检查通过，基线为 R-025；R-026、R-027 尚未实施。各项从开始时最近实际应用版本比较，完整范围及共用规则见[实验登记](docs/retrieval-validation.md#后续消息证据实验的共用规则)。
+三个消息证据实验按顺序推进。R-025 已按用户资源例外授权应用；R-026 通过登记门槛并应用，当前基线为 R-026；R-027 仍待实施。各项从开始时最近实际应用版本比较，完整范围及共用规则见[实验登记](docs/retrieval-validation.md#后续消息证据实验的共用规则)。
 
 | 顺序 | 实验 | 范围与状态 |
 | --- | --- | --- |
 | 1 | [R-025 任务内消息的强弱词分级与查询词权重排序](docs/retrieval-validation.md#r-025-任务内消息的强弱词分级与查询词权重排序) | 已按用户本次授权应用，资源失败保留；基线更新为 R-025 |
-| 2 | [R-026 未归属原文的相关性排序与片段展示](docs/retrieval-validation.md#r-026-未归属原文的相关性排序与片段展示) | 保持原文命中集合，比较顺序、片段和说明 |
+| 2 | [R-026 未归属原文的相关性排序与片段展示](docs/retrieval-validation.md#r-026-未归属原文的相关性排序与片段展示) | 已通过门槛并应用，原文成员/总数保持；当前基线为 R-026 |
 | 3 | [R-027 未归属原文的部分匹配召回](docs/retrieval-validation.md#r-027-未归属原文的部分匹配召回) | 单独验证入围范围扩大后的召回、噪声及保护 |
 
 R-025 的[代码补丁](candidates/r025-message-preview-ranking.patch)基于 Git `778d851`，已应用到插件；`message-preview-ranking.test.js` 及搜索/关联视图快照随默认检查运行。`message-preview-run.js` 测量实际消息预览和关联视图，`message-preview-model.js` 保存有预算的真实模型取证，`replay-message-preview-model.js` 核对资源调整后的模型输入与来源响应，`message-preview-long-task.js` 分别测量搜索及候选发现。协议和失败测量保留，[原未应用决定](results/r-025-message-ranking/application/pre-authorization-decision.json)与[授权后应用决定](results/r-025-message-ranking/release-decision.json)分开保存。`summarize-message-previews.js RESULT_DIRECTORY reuse` 复现测量汇总并附加实际应用记录，资源判定仍为失败。
+
+R-026 的[生产补丁](candidates/r026-raw-relevance.patch)基于 Git `a62c70b`，`raw-relevance.test.js` 与 `expected/raw-relevance.json` 随默认检查运行。`raw-relevance-run.js` 分别对照排名子步骤及完整片段版，`raw-relevance-model.js` 测量实际原文读取，`raw-relevance-resources.js` 测量三档规模及长原文，`run-raw-relevance-profile.js` 核对隔离 Harness 的实际注册工具，`replay-raw-relevance-model.js` 核对应用后的原始模型输入和来源响应。`summarize-raw-relevance.js RESULT_DIRECTORY` 汇总固定源码的测量及应用记录，独立负对照和无效测量批次按各自范围保留。
 
 查询词重要性专项由 `query-weight-run.js SOURCE NEW_OUTPUT_DIRECTORY control|candidate explore|confirm` 运行；`query-weight-model.js` 单独测量模型从原始请求生成实际工具参数的效果。`query-weight-scale.js CONTROL CANDIDATE OUTPUT` 固定每档 24 对 AB/BA 独立进程，`query-weight-long-task.js CONTROL CANDIDATE OUTPUT` 固定 24 对、每任务 2,000 条消息；`summarize-query-weights.js RESULT_DIRECTORY` 汇总全部门槛。未传权重的响应一致性、人工赋权排名与实际模型判断分别报告，不推断完整主会话质量或生命周期收益。
 

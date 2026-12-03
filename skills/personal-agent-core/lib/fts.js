@@ -96,8 +96,8 @@ export function compileSearchTermGroups(groups) {
     word: term.toLocaleLowerCase(),
     substring: substringTerm.test(term),
   })))
-  return text => {
-    const value = String(text ?? '').normalize('NFKC').toLocaleLowerCase()
+  return (text, alreadyNormalized = false) => {
+    const value = alreadyNormalized ? text : normalizeSearchText(text)
     let words
     return compiled.some(group => group.length && group.every(term => value.includes(term.word))
       && group.every(term => term.substring || (words ??= new Set(value.match(wordPattern) ?? [])).has(term.word)))
@@ -260,9 +260,9 @@ export function compileLexicalSearch(query, names = [], topics = []) {
     rank(row, matched, metadataTerms) {
       return rankTerms(matched, metadataTerms)
     },
-    matchesSupplementary(text) {
-      const value = normalizeSearchText(text)
-      return strict(value) || labelMatchers.some(pattern => pattern.test(value))
+    matchesSupplementary(text, alreadyNormalized = false) {
+      const value = alreadyNormalized ? text : normalizeSearchText(text)
+      return strict(value, true) || labelMatchers.some(pattern => pattern.test(value))
     },
   }
 }
