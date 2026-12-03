@@ -3,7 +3,7 @@ import { backgroundLanguage } from './session-history.js'
 import { extractionInputs } from './memory-extraction-input.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 import { cleanText, nowIso, parseJson, sha256, stableId } from './ids.js'
-import { completeSearchTerms, searchTerms, matchedSearchTerms, matchesSearchTerms } from './fts.js'
+import { completeSearchTerms, searchTerms, matchedSearchTerms, matchesSearchTerms, resolveQueryWeights } from './fts.js'
 import { refreshMemorySearchIndex } from './memory-search-index.js'
 import { MemoryProjectScope, containsOnlyProjectQuotes, evidenceProject } from './memory-project-scope.js'
 import { readEvidenceContext } from './evidence-context.js'
@@ -434,9 +434,10 @@ export class MemorySystem {
   }
 
   /** Search memories and source history with separate offsets for verified memories and history. */
-  search(query, { limit, offset = 0, memoryOffset = 0, includeCandidates = false, includeHistory = true, state = null, sourceSystem = null, entityId = null, from = null, to = null, asOf = null, projectId = null } = {}) {
+  search(query, { queryWeights, limit, offset = 0, memoryOffset = 0, includeCandidates = false, includeHistory = true, state = null, sourceSystem = null, entityId = null, from = null, to = null, asOf = null, projectId = null } = {}) {
     const text = cleanText(query, 500)
     if (!text) throw new Error('Memory query is required')
+    const directWeights = resolveQueryWeights(text, queryWeights)
     if (!Number.isSafeInteger(memoryOffset) || memoryOffset < 0) throw new TypeError('memoryOffset must be a nonnegative safe integer')
     const { memorySearchDefaultLimit, memorySearchMaxLimit } = this.service.config
     const count = Math.min(memorySearchMaxLimit, Math.max(1, Number.isSafeInteger(limit) ? limit : memorySearchDefaultLimit))
@@ -448,10 +449,10 @@ export class MemorySystem {
     const historical = asOf !== null
     const currentTime = historical ? validity(asOf, null)[0] : nowIso(this.service.ledger.clock)
     const history = includeHistory
-      ? this.service.ledger.history.list({query:text,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_projectCoverage:!!project,_matchPreviews:true,_matchedTasks:true})
+      ? this.service.ledger.history.list({query:text,queryWeights,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_projectCoverage:!!project,_matchPreviews:true,_matchedTasks:true})
       : {records:[],supplementary:[],coverage:this.service.ledger.history.coverage(projectId)}
     const recall = recallMemories(this, text, { count, memoryOffset, includeHistory, history, includeCandidates, state, historical, at: currentTime,
-      project, sourceSystem, entityId, from, to, explanationChars: this.service.config.memoryContextOutputChars })
+      project, sourceSystem, entityId, from, to, queryWeights: directWeights, explanationChars: this.service.config.memoryContextOutputChars })
     const entityClauses = terms.map(() => '(e.canonical_name LIKE ? ESCAPE \'\\\' OR a.alias LIKE ? ESCAPE \'\\\')')
     const entityParams = terms.flatMap(term => { const pattern = `%${term.replace(/[\\%_]/gu, '\\$&')}%`; return [pattern, pattern] })
     if (!includeCandidates) entityClauses.push("e.entity_state IN ('confirmed','user-stated')")

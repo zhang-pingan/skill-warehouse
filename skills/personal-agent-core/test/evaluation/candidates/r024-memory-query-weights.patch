@@ -1,0 +1,95 @@
+diff --git a/skills/personal-agent-core/index.js b/skills/personal-agent-core/index.js
+index 798ea4d..59aa04d 100644
+--- a/skills/personal-agent-core/index.js
++++ b/skills/personal-agent-core/index.js
+@@ -34,7 +34,7 @@ export const TOOL = {
+     contextOffset: { type: 'integer', minimum: 0, maximum: MAX_EVIDENCE_CONTEXT_OFFSET, description: 'For another context page, pass contextPage.nextOffset with the same evidenceId, task, and project.' },
+     memoryOffset: {type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER,description:'For the next combined direct/related memories page in memory_search, pass memoryPage.nextOffset with the same query and filters. History uses offset independently.'},
+     action: { type: 'string', enum: ['health','import_history','search_history','memory_search','memory_get','remember','correct_memory','confirm_memory','confirm_entity','retract_memory','forget_memory','retry_memory_extraction','list_tasks','get_task','create_task','create_step','list_steps','transition_step','transition_task','record_acceptance','finish_execution','cancel_execution','link_project_location','route','route_feedback','execute','list_approvals','feature_flags','backup','verify_backup'] },
+-    queryWeights: { type: 'array', maxItems: 48, items: { type: 'object', properties: { term: { type: 'string' }, weight: { type: 'number', minimum: 1, maximum: 5 } }, required: ['term', 'weight'], additionalProperties: false }, description: 'Optional importance of complete query words for historical tasks in search_history, memory_search, route and execute. Favor the user’s core subject over generic qualifiers; omitted words weigh 1. Chinese/Latin words are separate. Direct memories keep their own ranking. Keep weights unchanged when paging.' },
++    queryWeights: { type: 'array', maxItems: 48, items: { type: 'object', properties: { term: { type: 'string' }, weight: { type: 'number', minimum: 1, maximum: 5 } }, required: ['term', 'weight'], additionalProperties: false }, description: 'Optional importance of complete query words for direct memories in memory_search and historical tasks in search_history, memory_search, route and execute. Favor the user’s core subject over generic qualifiers; omitted words weigh 1. Chinese/Latin words are separate. Keep weights unchanged when paging.' },
+     query: { type: 'string', description: 'For route and execute, required when locating historical work by text. Use concise topical terms. Historical matches are grouped and paginated by session task across hot and archived sources. Read coverage before interpreting no matches; use memory_get with sessionTaskId then evidenceId for original sources.' }, content: { type: 'string' }, projectId: { type: 'string', description: 'Ledger project ID for scoped search. Pass the same ID to memory_get when reading those results.' }, taskId: { type: 'string' }, memoryId: { type: 'string' }, entityId: { type: 'string' }, edgeId: { type: 'string' }, evidenceId: { type: 'string' }, predicate: { type: 'string' }, value: { type: 'object', additionalProperties: true }, entityName: { type: 'string' }, entityType: { type: 'string', enum: ['user','project','repository','person','tool','task','session','artifact','other'] }, kind: { type: 'string', enum: ['fact','reflection','decision','summary','objective','correction','follow_up'] }, includeHistory: { type: 'boolean', description: 'memory_search only: include historical tasks, raw messages and source-verified memories linked to matching tasks, default true. list_tasks always reads only the persistent task ledger.' }, sourceSystem: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, asOf: { type: 'string', description: 'Recall facts valid at this ISO timestamp with timezone; defaults to now. from/to filter source or record dates.' }, limit: { type: 'integer', minimum: 1, maximum: MAX_TOOL_RESULT_LIMIT, description: 'Maximum results per group. memory_search uses the configured default when omitted and caps the request at the configured maximum.' },
+     stepId: { type: 'string' }, constraints: { type: 'array', items: { type: 'string' } }, requiredArtifacts: { type: 'array', items: { type: 'string' } },
+     objective: { type: 'string', description: 'For route and execute, retain the user’s choice or uncertainty. Put each referenced task name in quotation marks when the user names two tasks.' }, sourceKey: { type: 'string' }, parentTaskId: { type: 'string' }, state: { type: 'string', description: 'Target task state for transition_task.' }, expectedState: { type: 'string', description: 'Current task state required by transition_task.' },
+diff --git a/skills/personal-agent-core/lib/memory-recall.js b/skills/personal-agent-core/lib/memory-recall.js
+index 02e0a54..555db1b 100644
+--- a/skills/personal-agent-core/lib/memory-recall.js
++++ b/skills/personal-agent-core/lib/memory-recall.js
+@@ -49,6 +49,7 @@ export function recallMemories(memory, query, options) {
+   const { count, memoryOffset, includeCandidates, state, historical, at, project, sourceSystem, entityId, from, to } = options
+   const db = memory.db
+   const lexical = compileMemoryRecall(query)
++  const weights = options.queryWeights
+   const { terms } = lexical
+   const aliases = memory.matchingAliasTerms(terms, { projectId: project?.projectId ?? null, sourceSystem })
+   const visible = includeCandidates ? ['candidate', 'confirmed', 'user-stated'] : ['confirmed', 'user-stated']
+@@ -118,13 +119,15 @@ export function recallMemories(memory, query, options) {
+   for (const row of rows) {
+     const item = describe(row)
+     if (!lexical.admits(item.matched)) continue
++    if (weights) item.queryWeight = weights.reduce((sum, { term, weight }) => sum + (item.matched.has(term) ? weight : 0), 0)
+     direct.push(item)
+-    // Time-ordered rows with every full word and a literal phrase attain the ranking upper bound.
++    // Full coverage also attains the sum of all positive caller weights.
+     if (boundedWeak && item.score.full === fullSet.size && item.score.literal && validSource(row)) maximal++
+     if (maximal > memoryOffset + count) break
+   }
+   const compareTime = (a, b) => String(b.row.recorded_at).localeCompare(String(a.row.recorded_at)) || a.row.memory_id.localeCompare(b.row.memory_id)
+-  direct.sort((a, b) => compareMemoryRelevance(a.score, b.score) || compareTime(a, b))
++  direct.sort((a, b) => b.score.full - a.score.full || Number(b.score.literal) - Number(a.score.literal)
++    || (b.queryWeight ?? 0) - (a.queryWeight ?? 0) || compareMemoryRelevance(a.score, b.score) || compareTime(a, b))
+   const verified = []
+   for (const item of direct) {
+     if (validSource(item.row)) verified.push(item)
+@@ -193,7 +196,8 @@ export function recallMemories(memory, query, options) {
+         match: lexical.explain(path.matched, { quote: [...path.matched] }, path.score) }
+     }
+     return { ...(project ? project.memoryView(value) : value), matchedTerms: own.matchedTerms, missingTerms: own.missingTerms,
+-      match, ...(association ? { matchMode: 'task-linked', association } : {}) }
++      match, ...(!item.path && weights ? { relevance: { queryWeight: item.queryWeight } } : {}),
++      ...(association ? { matchMode: 'task-linked', association } : {}) }
+   })
+   const rest = combined.slice(memoryOffset + count)
+   const hasMore = rest.length > 0
+@@ -203,5 +207,6 @@ export function recallMemories(memory, query, options) {
+     remaining: { direct: rest.some(item => !item.path) ? 'yes' : 'no', taskLinked: rest.some(item => item.path) ? 'yes' : linkedKnown ? 'no' : 'unknown' },
+     linkedRecall: linkedStatus },
+     memoryRetrieval: { terms: lexical.search.fullTerms, weakTerms: [...lexical.search.fragments.keys()], topicTerms: lexical.topics, minimumFullMatches: lexical.minimumFullMatches,
+-      minimumWeakMatches: lexical.search.minimum, requiredIdentifiers: lexical.identifiers, order: 'direct-before-task-linked' } }
++      minimumWeakMatches: lexical.search.minimum, requiredIdentifiers: lexical.identifiers, order: 'direct-before-task-linked',
++      ...(weights ? { weighting: { source: 'caller', scope: 'direct-memories', applied: true, terms: weights } } : {}) } }
+ }
+diff --git a/skills/personal-agent-core/lib/memory-system.js b/skills/personal-agent-core/lib/memory-system.js
+index d5a691a..db58c11 100644
+--- a/skills/personal-agent-core/lib/memory-system.js
++++ b/skills/personal-agent-core/lib/memory-system.js
+@@ -437,7 +437,7 @@ export class MemorySystem {
+   search(query, { queryWeights, limit, offset = 0, memoryOffset = 0, includeCandidates = false, includeHistory = true, state = null, sourceSystem = null, entityId = null, from = null, to = null, asOf = null, projectId = null } = {}) {
+     const text = cleanText(query, 500)
+     if (!text) throw new Error('Memory query is required')
+-    resolveQueryWeights(text, queryWeights)
++    const directWeights = resolveQueryWeights(text, queryWeights)
+     if (!Number.isSafeInteger(memoryOffset) || memoryOffset < 0) throw new TypeError('memoryOffset must be a nonnegative safe integer')
+     const { memorySearchDefaultLimit, memorySearchMaxLimit } = this.service.config
+     const count = Math.min(memorySearchMaxLimit, Math.max(1, Number.isSafeInteger(limit) ? limit : memorySearchDefaultLimit))
+@@ -452,7 +452,7 @@ export class MemorySystem {
+       ? this.service.ledger.history.list({query:text,queryWeights,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_projectCoverage:!!project,_matchPreviews:true,_matchedTasks:true})
+       : {records:[],supplementary:[],coverage:this.service.ledger.history.coverage(projectId)}
+     const recall = recallMemories(this, text, { count, memoryOffset, includeHistory, history, includeCandidates, state, historical, at: currentTime,
+-      project, sourceSystem, entityId, from, to, explanationChars: this.service.config.memoryContextOutputChars })
++      project, sourceSystem, entityId, from, to, queryWeights: directWeights, explanationChars: this.service.config.memoryContextOutputChars })
+     const entityClauses = terms.map(() => '(e.canonical_name LIKE ? ESCAPE \'\\\' OR a.alias LIKE ? ESCAPE \'\\\')')
+     const entityParams = terms.flatMap(term => { const pattern = `%${term.replace(/[\\%_]/gu, '\\$&')}%`; return [pattern, pattern] })
+     if (!includeCandidates) entityClauses.push("e.entity_state IN ('confirmed','user-stated')")
+diff --git a/skills/personal-agent-core/lib/service.js b/skills/personal-agent-core/lib/service.js
+index 1397b85..d919d83 100644
+--- a/skills/personal-agent-core/lib/service.js
++++ b/skills/personal-agent-core/lib/service.js
+@@ -2278,6 +2278,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
+             hasMore: result.historyPage.hasMore },
+         }
+         retrieval.guidance = 'Match explanations distinguish memory text, supporting quotations and historical tasks. Related memories are leads, not user confirmation. Read memory_get with memoryId for details, or sessionTaskId plus evidenceId from association for original evidence. Continue memories with memoryPage.nextOffset as memoryOffset; history uses its own offset. Keep the same query and filters. An unknown remaining group is not empty; incomplete historical processing limits absence claims.'
++        if (result.memoryRetrieval?.weighting) retrieval.guidance += ' Keep queryWeights unchanged when paging; direct memories and historical tasks report their weighting separately.'
+         if (filters.includeCandidates) retrieval.guidance += ' Candidate memories and entities are unconfirmed. Where memories conflict within the same scope, prefer applicable user-stated or confirmed memories to candidates.'
+         if (filters.projectId) retrieval.guidance = 'Keep this projectId in follow-up searches and memory_get calls for this request. ' + retrieval.guidance
+         return { ...result, retrieval }

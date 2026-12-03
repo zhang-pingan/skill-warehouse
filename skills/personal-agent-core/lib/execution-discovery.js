@@ -155,7 +155,7 @@ export function discoverExecutionTargets(service, args = {}) {
   }
   const history = query !== null
     ? service.ledger.history.list({
-        query, rawSearch: true, limit, offset, _window: limit, sourceSystem: system, projectId: project, _executionNames: quotedNames ?? [], _includeMatchedIds: true,
+        query, queryWeights: args.queryWeights, rawSearch: true, limit, offset, _window: limit, sourceSystem: system, projectId: project, _executionNames: quotedNames ?? [], _includeMatchedIds: true,
       })
     : null
   const ranked = history && new Map(history.records.map((record, index) => [record.id, { record, index }]))

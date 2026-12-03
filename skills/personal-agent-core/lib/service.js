@@ -2267,7 +2267,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         const filters = { includeCandidates: this.config.memorySearchIncludeCandidates, includeHistory: args.includeHistory !== false,
           sourceSystem: args.sourceSystem ?? null, entityId: args.entityId ?? null, from: args.from ?? null, to: args.to ?? null, asOf: args.asOf ?? null,
           ...(args.projectId == null ? {} : { projectId: args.projectId }) }
-        const result = await this.readQuery('search', { query: args.query, limit: args.limit, offset: args.offset ?? 0, memoryOffset: args.memoryOffset, ...filters }, { signal })
+        const result = await this.readQuery('search', { query: args.query, queryWeights: args.queryWeights, limit: args.limit, offset: args.offset ?? 0, memoryOffset: args.memoryOffset, ...filters }, { signal })
         const retrieval = retrievalInfo(args.query, ['memories','entities','relations','experiences','tasks','sessionTasks'].some(lane => result[lane].length), filters, { mode: 'per-result' })
         retrieval.terms = result.memoryRetrieval?.terms ?? []
         retrieval.fallbackTerms = result.memoryRetrieval?.topicTerms ?? []
@@ -2278,6 +2278,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
             hasMore: result.historyPage.hasMore },
         }
         retrieval.guidance = 'Match explanations distinguish memory text, supporting quotations and historical tasks. Related memories are leads, not user confirmation. Read memory_get with memoryId for details, or sessionTaskId plus evidenceId from association for original evidence. Continue memories with memoryPage.nextOffset as memoryOffset; history uses its own offset. Keep the same query and filters. An unknown remaining group is not empty; incomplete historical processing limits absence claims.'
+        if (result.memoryRetrieval?.weighting) retrieval.guidance += ' Keep queryWeights unchanged when paging; direct memories and historical tasks report their weighting separately.'
         if (filters.includeCandidates) retrieval.guidance += ' Candidate memories and entities are unconfirmed. Where memories conflict within the same scope, prefer applicable user-stated or confirmed memories to candidates.'
         if (filters.projectId) retrieval.guidance = 'Keep this projectId in follow-up searches and memory_get calls for this request. ' + retrieval.guidance
         return { ...result, retrieval }
@@ -2296,7 +2297,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         this.flags.assert('history.read')
         const filters = { sessionId:args.sessionId??null, sort:args.sort??'relevance', projectId: args.projectId ?? null, taskId: args.sessionTaskId ?? args.taskId ?? null, sourceSystem: args.sourceSystem ?? null,
           entityId: args.entityId ?? null, from: args.from ?? null, to: args.to ?? null, includeTemporary: args.includeTemporary === true }
-        const page = await this.readQuery('history', {query:args.query,rawSearch:true,limit:args.limit ?? 20,offset:args.offset ?? 0,...filters,_matchPreviews:true}, { signal })
+        const page = await this.readQuery('history', {query:args.query,queryWeights:args.queryWeights,rawSearch:true,limit:args.limit ?? 20,offset:args.offset ?? 0,...filters,_matchPreviews:true}, { signal })
         const results = page.records
         const matched = results.length > 0 || page.supplementary.length > 0
         return { ...page, results, retrieval: { ...retrievalInfo(args.query, matched, filters, { mode: 'per-result' }),

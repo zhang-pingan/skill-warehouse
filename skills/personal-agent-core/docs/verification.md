@@ -34,6 +34,10 @@ Codex 开关联动回归使用 `node --test test/codex-enablement.test.js`，覆
 
 历史任务主题检索使用合成账本核对旧任务的首批召回、严格结果优先、跨页顺序、范围筛选和原文取证。两种工具均通过隔离 Harness 的注册入口验证。见[主题召回验证](../test/evaluation/docs/retrieval-validation.md#r-013-历史任务主题兜底)。
 
+`test/evaluation/query-weights.test.js` 核对调用者查询词权重的规范化与错误、缺省等权、排序位置、跨消息累加、任务归属与遮蔽、三个只读入口和 route/execute 的分页保护。`query-weight-run.js` 将人工权重的确定性排名与 `query-weight-model.js` 的真实模型自主赋权分开验证。`query-weight-scale.js` 使用固定数量的独立 AB/BA 进程测量三档资源；`run-query-weight-profile.js` 经隔离 Harness 的实际注册工具读取加权历史及原文。模型脚本保留供应端全部用量和首次输入的实际参数定义，不能把人工权重或重复模板的结果当作完整主会话质量保证。
+
+`test/evaluation/memory-query-weights.test.js` 随默认检查验证直接记忆赋权的排序层级、缺省响应、跨字段去重、关联组隔离、分页、扫描上界和来源资格。实际注册工具核对纯记忆及含历史查询、详情和来源读取。成对结果、资源保护失败项及用户授权应用记录见 [R-024](../test/evaluation/docs/retrieval-validation.md#r-024-直接记忆的查询词重要性排序)。
+
 ## Harness 集成探针
 
 `test/harness/probe.js` 和 `test/harness/expected.json` 用于 keyless Harness 集成检查。探针使用实际 Agent loop、Session、工具派发和 DSH spawn provider，通过 `pnpm dsh web` 的受支持启动方式加载测试 overlay；它不属于插件 bundle。运行器提供独立的 `DSH_REVIEW_CHECKOUT`、`DSH_REVIEW_ROOT` 和 `DSH_HOME=$DSH_REVIEW_ROOT/harness-home`，并装载插件和 probe overlay 后调用认证 endpoint。插件数据目录与 Codex 目录也放在该临时根目录内；探针在缺少独立 DSH home 时拒绝启动，避免测试会话或设置进入日常环境。

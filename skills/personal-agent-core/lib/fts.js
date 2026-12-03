@@ -161,13 +161,32 @@ function historyPhrase(phrase) {
   return { pattern: left + phrasePattern + right, left, right }
 }
 
+/** Validate caller priorities against complete query words; omitted words retain weight one. */
+export function resolveQueryWeights(query, input) {
+  if (input === undefined) return undefined
+  const terms = completeSearchTerms(query)
+  const fail = () => { throw Object.assign(new TypeError(`queryWeights 必须为不重复的完整查询词及 1 至 5 的有限权重。可用词项：${terms.join('、') || '无，请先提供 query'}`), { code: 'INVALID_QUERY_WEIGHTS', statusCode: 400 }) }
+  if (!Array.isArray(input) || input.length > terms.length) fail()
+  if (!input.length) return undefined
+  const supplied = new Map()
+  for (const item of input) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !['term', 'weight'].includes(key))
+      || typeof item.term !== 'string' || typeof item.weight !== 'number' || !Number.isFinite(item.weight) || item.weight < 1 || item.weight > 5) fail()
+    const term = normalizeSearchText(item.term).trim()
+    if (!terms.includes(term) || supplied.has(term)) fail()
+    supplied.set(term, item.weight)
+  }
+  return terms.map(term => ({ term, weight: supplied.get(term) ?? 1 }))
+}
+
 /** Compile evidence matching and per-task relevance for execution discovery. */
-export function compileHistorySearch(query, names = []) {
+export function compileHistorySearch(query, names = [], queryWeights) {
   const search = compileLexicalSearch(query, names, requestTopicTerms(query))
+  const weights = resolveQueryWeights(query, queryWeights)
   const normalizedQuery = normalizeTaskLabel(query)
   const phrase = new RegExp(historyPhrase(normalizedQuery).pattern, 'u')
   const matchesQueryPhrase = (text, normalized = false) => phrase.test(normalized ? text : normalizeSearchText(text))
-  return { ...search, matchesQueryPhrase, localRank: compileHistoryMatchRank(query, search.fullTerms),
+  return { ...search, ...(weights ? { queryWeights: weights } : {}), matchesQueryPhrase, localRank: compileHistoryMatchRank(query, search.fullTerms),
     rank(row, matched, metadataTerms) {
       return { ...search.rank(row, matched, metadataTerms),
         queryExact: Number([row.title, row.goal].some(value => normalizeTaskLabel(value) === normalizedQuery)),

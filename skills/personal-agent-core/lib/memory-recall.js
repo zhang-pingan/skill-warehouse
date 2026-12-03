@@ -49,6 +49,7 @@ export function recallMemories(memory, query, options) {
   const { count, memoryOffset, includeCandidates, state, historical, at, project, sourceSystem, entityId, from, to } = options
   const db = memory.db
   const lexical = compileMemoryRecall(query)
+  const weights = options.queryWeights
   const { terms } = lexical
   const aliases = memory.matchingAliasTerms(terms, { projectId: project?.projectId ?? null, sourceSystem })
   const visible = includeCandidates ? ['candidate', 'confirmed', 'user-stated'] : ['confirmed', 'user-stated']
@@ -118,13 +119,15 @@ export function recallMemories(memory, query, options) {
   for (const row of rows) {
     const item = describe(row)
     if (!lexical.admits(item.matched)) continue
+    if (weights) item.queryWeight = weights.reduce((sum, { term, weight }) => sum + (item.matched.has(term) ? weight : 0), 0)
     direct.push(item)
-    // Time-ordered rows with every full word and a literal phrase attain the ranking upper bound.
+    // Full coverage also attains the sum of all positive caller weights.
     if (boundedWeak && item.score.full === fullSet.size && item.score.literal && validSource(row)) maximal++
     if (maximal > memoryOffset + count) break
   }
   const compareTime = (a, b) => String(b.row.recorded_at).localeCompare(String(a.row.recorded_at)) || a.row.memory_id.localeCompare(b.row.memory_id)
-  direct.sort((a, b) => compareMemoryRelevance(a.score, b.score) || compareTime(a, b))
+  direct.sort((a, b) => b.score.full - a.score.full || Number(b.score.literal) - Number(a.score.literal)
+    || (b.queryWeight ?? 0) - (a.queryWeight ?? 0) || compareMemoryRelevance(a.score, b.score) || compareTime(a, b))
   const verified = []
   for (const item of direct) {
     if (validSource(item.row)) verified.push(item)
@@ -193,7 +196,8 @@ export function recallMemories(memory, query, options) {
         match: lexical.explain(path.matched, { quote: [...path.matched] }, path.score) }
     }
     return { ...(project ? project.memoryView(value) : value), matchedTerms: own.matchedTerms, missingTerms: own.missingTerms,
-      match, ...(association ? { matchMode: 'task-linked', association } : {}) }
+      match, ...(!item.path && weights ? { relevance: { queryWeight: item.queryWeight } } : {}),
+      ...(association ? { matchMode: 'task-linked', association } : {}) }
   })
   const rest = combined.slice(memoryOffset + count)
   const hasMore = rest.length > 0
@@ -203,5 +207,6 @@ export function recallMemories(memory, query, options) {
     remaining: { direct: rest.some(item => !item.path) ? 'yes' : 'no', taskLinked: rest.some(item => item.path) ? 'yes' : linkedKnown ? 'no' : 'unknown' },
     linkedRecall: linkedStatus },
     memoryRetrieval: { terms: lexical.search.fullTerms, weakTerms: [...lexical.search.fragments.keys()], topicTerms: lexical.topics, minimumFullMatches: lexical.minimumFullMatches,
-      minimumWeakMatches: lexical.search.minimum, requiredIdentifiers: lexical.identifiers, order: 'direct-before-task-linked' } }
+      minimumWeakMatches: lexical.search.minimum, requiredIdentifiers: lexical.identifiers, order: 'direct-before-task-linked',
+      ...(weights ? { weighting: { source: 'caller', scope: 'direct-memories', applied: true, terms: weights } } : {}) } }
 }

@@ -23,7 +23,13 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 
 本目录根部的 JavaScript 与 JSON 文件保存执行、评分、评测自检、语料和机器可读协议；`docs/` 保存评测文档，`results/` 保存冻结证据。方案与逐步验证文档仅在任务进行期间维护；任务结束后将可持续使用的规则并入本说明及对应主题，删除临时方案和记录。
 
-后续检索实验以已应用的 R-022 源码为对照，桌面 profile 已于 2026-12-02 重启核验。历史排序、主题提取、匹配说明与后续读取的分项指标及实际源码身份见[基线索引](baselines.json)和[R-022 汇总](results/r-022-history-relevance/summary.json)。模型、自然语言、注册工具及行为检查对应最终源码；固定集和资源测量之后仅补模型失败输出保护，按各自哈希保留。完整主会话问答、自主执行与生命周期按相关后续实验在当前对照上补测。原始 B0 继续用于整个优化结束后的累计比较。
+后续检索实验以已应用的 R-024 直接记忆查询词重要性版为对照，桌面 profile 已于 2026-12-03 加载核验。生产源码身份、当前测量及此前 R-023 对照见[基线索引](baselines.json)和[R-024 应用记录](results/r-024-memory-query-weights/application/application.json)。R-024 的资源保护失败保留，应用依据为本次用户明确授权；其固定集、自然语言、实际模型赋权、资源、查询线程、注册工具和行为检查均标识实际受测源码。完整主会话问答、自主执行与生命周期按相关后续实验在当前对照上补测。原始 B0 继续用于整个优化结束后的累计比较。
+
+[R-023 查询词重要性实验](docs/retrieval-validation.md#r-023-历史任务的查询词重要性排序)使用调用模型同一次工具请求提供的 `queryWeights`，通过排序、模型收益与成本、资源和回归门槛，已正式应用。首次任务 IDF 候选因模型成本保护未通过而未应用，补丁及失败结果保留，不能与当前调用者赋权版混用。
+
+[R-024 直接记忆查询词重要性](docs/retrieval-validation.md#r-024-直接记忆的查询词重要性排序)已按用户明确授权应用并更新当前基线。排序及模型专项正向；10k 候选发现 p95 +11.18% 超过 10% 保护门槛的记录保留，未改写为通过。`memory-query-weights.test.js` 随默认检查验证该能力，应用后 535 项通过，实际注册工具与桌面数据读取核验通过。`memory-query-weight-run.js`、`memory-query-weight-model.js`、`memory-query-weight-scale.js` 分别复现排名、真实模型和三档资源，汇总由 `summarize-memory-query-weights.js` 生成；汇总中的原测量判定与用户授权的应用决定分别保存。
+
+查询词重要性专项由 `query-weight-run.js SOURCE NEW_OUTPUT_DIRECTORY control|candidate explore|confirm` 运行；`query-weight-model.js` 单独测量模型从原始请求生成实际工具参数的效果。`query-weight-scale.js CONTROL CANDIDATE OUTPUT` 固定每档 24 对 AB/BA 独立进程，`query-weight-long-task.js CONTROL CANDIDATE OUTPUT` 固定 24 对、每任务 2,000 条消息；`summarize-query-weights.js RESULT_DIRECTORY` 汇总全部门槛。未传权重的响应一致性、人工赋权排名与实际模型判断分别报告，不推断完整主会话质量或生命周期收益。
 
 历史排序与说明的专项使用 `history-relevance-run.js`，按完整表达、最佳单条原文局部覆盖和距离、保守主题召回串行比较；页长 1、10、20、50 同时读取三个公共入口。`history-relevance-model.js CONTROL CANDIDATE CONFIG OUTPUT` 通过真实原生分析会话核对目标关联，并让模型自主选择 `memory_get` 读取证据，单个逻辑请求最多三步、120 秒，保存全部尝试与 token。排序用的等目标对照只用于程序排名，不作为语义关联 gold。`history-relevance-scale.js CONTROL CANDIDATE OUTPUT [PRIOR_OUTPUT]` 使用每版 18 次独立进程测量三档规模；追加模式仅接纳相同源码的既有六次样本，保留全部原始停顿。`history-relevance-long-task.js CONTROL CANDIDATE OUTPUT` 测量 2,000 消息单任务的扫描、SQL、来源读取及响应字节数。性能计时不含序列化、建库、模型或桌面渲染。
 

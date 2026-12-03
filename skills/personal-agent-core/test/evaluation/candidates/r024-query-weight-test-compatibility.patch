@@ -1,0 +1,15 @@
+diff --git a/skills/personal-agent-core/test/evaluation/query-weights.test.js b/skills/personal-agent-core/test/evaluation/query-weights.test.js
+index e18b565..174d71c 100644
+--- a/skills/personal-agent-core/test/evaluation/query-weights.test.js
++++ b/skills/personal-agent-core/test/evaluation/query-weights.test.js
+@@ -68,7 +68,9 @@ test('omission and empty priorities preserve responses, and memory direct result
+   assert.deepEqual(await f.service.operate({action:'search_history',...args,queryWeights:[]}),a)
+   assert.deepEqual(f.service.ledger.history.list({queryWeights:[]}),f.service.ledger.history.list())
+   const b=await f.service.operate({action:'memory_search',...args,includeHistory:false})
+-  assert.deepEqual(await f.service.operate({action:'memory_search',...args,includeHistory:false,queryWeights:item.queryWeights}),b)
++  const direct=await f.service.operate({action:'memory_search',...args,includeHistory:false,queryWeights:item.queryWeights})
++  for(const lane of ['memories','entities','relations','tasks'])assert.deepEqual(direct[lane],b[lane])
++  assert.equal(direct.memoryRetrieval.weighting.scope,'direct-memories')
+   const memory=await f.service.operate({action:'memory_search',...args,queryWeights:item.queryWeights,limit:1})
+   assert.equal(memory.sessionTasks[0].id,item.target)
+   const requested={...args,queryWeights:item.queryWeights,limit:1}

@@ -1,6 +1,6 @@
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { nowIso, sha256, stableId } from './ids.js'
-import { searchTerms, normalizeSearchText, compileHistoryMatchRank, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview } from './fts.js'
+import { searchTerms, normalizeSearchText, compileHistoryMatchRank, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview, resolveQueryWeights } from './fts.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 import { historySearchInfo, historyTaskMatch, historyLanePage } from './history-search-info.js'
 
@@ -199,9 +199,10 @@ export class SessionHistory {
     for (const [id,assignment] of nextAssignments) assignments.set(id,assignment)
     return { messages: messages.length, tasks: tasks.size }
   }
-  list({ query='', rawSearch=false, rawWithinRange=false, sourceSystem=null, sessionId=null, from=null, to=null, entityId=null, state=null, projectId=null, taskId=null, sort='relevance', limit=50, offset=0, _window=0, _executionNames=[], _projectCoverage=false, _matchPreviews=false, _includeMatchedIds=false, _matchedTasks=false }={}) {
+  list({ query='', queryWeights, rawSearch=false, rawWithinRange=false, sourceSystem=null, sessionId=null, from=null, to=null, entityId=null, state=null, projectId=null, taskId=null, sort='relevance', limit=50, offset=0, _window=0, _executionNames=[], _projectCoverage=false, _matchPreviews=false, _includeMatchedIds=false, _matchedTasks=false }={}) {
     const hasQuery = String(query ?? '').trim().length > 0
-    const search = hasQuery ? compileHistorySearch(query, _executionNames ?? []) : null
+    if (!hasQuery) resolveQueryWeights(query, queryWeights)
+    const search = hasQuery ? compileHistorySearch(query, _executionNames ?? [], queryWeights) : null
     const previewTerms = search ? searchTerms(query) : []
     const fullTerms = new Set(search?.fullTerms)
     const rankEvidence = (_matchPreviews || _includeMatchedIds) && search ? compileHistoryMatchRank(query, previewTerms) : null
@@ -296,6 +297,7 @@ export class SessionHistory {
     for (const { row, activity, count, terms, metadataTerms, queryPhrase, local } of candidates.values()) {
       const rank = search?.rank(row, terms, metadataTerms)
       if (rank) Object.assign(rank, { queryPhrase: Number(!!(rank.queryPhrase || queryPhrase)), localCoverage: local?.coverage ?? 0, localWidth: local?.coverage >= 2 ? local.width : Infinity })
+      if (search?.queryWeights && sort !== 'recent') rank.queryWeight = search.queryWeights.reduce((sum, { term, weight }) => sum + (terms.has(term) ? weight : 0), 0)
       const fullMatch = rank && (rank.explicitCount || rank.supplementalCount)
       const weakMatch = rank && search.minimum !== null && rank.weakCount >= search.minimum
       if (search && !fullMatch && !weakMatch) continue
@@ -315,7 +317,7 @@ export class SessionHistory {
       const first = taskRanks.get(a.id)
       const second = taskRanks.get(b.id)
       return second.explicitCount - first.explicitCount || second.queryExact - first.queryExact || second.queryPhrase - first.queryPhrase ||
-        second.supplementalCount - first.supplementalCount || second.metadataCount - first.metadataCount || second.fragmentScore - first.fragmentScore ||
+        second.supplementalCount - first.supplementalCount || (second.queryWeight ?? 0) - (first.queryWeight ?? 0) || second.metadataCount - first.metadataCount || second.fragmentScore - first.fragmentScore ||
         second.localCoverage - first.localCoverage || (first.localWidth === second.localWidth ? 0 : first.localWidth - second.localWidth) || compareRecent(a, b)
     } : compareRecent)
     const rawClauses=["m.ownership IN ('unprocessed','unresolved','no-task')"],rawParams=[]
