@@ -55,9 +55,14 @@ test('raw snippet chooses the rule sentence while discovery retains its prefix a
   assert.deepEqual(lead.matchedTerms, row.matchedTerms)
 })
 
-test('raw eligibility remains all terms in one message or an explicit supplemental label', async t => {
+test('raw eligibility allows one missing full term only above three terms and keeps supplemental labels', async t => {
   const f = await fixture(t), item = f.data.cases[0], args = f.args(item)
-  const absent = await f.service.operate({ action: 'search_history', ...args, query: item.query + ' absentclue' })
+  const partial = await f.service.operate({ action: 'search_history', ...args, query: item.query + ' absentclue' })
+  assert.equal(partial.supplementaryTotal, 26)
+  assert.equal(partial.supplementary[0].match.extent, 'partial-terms')
+  assert.deepEqual(partial.supplementary[0].missingTerms, ['absentclue'])
+  assert.equal(partial.supplementary[0].match.minimumFullTerms, 2)
+  const absent = await f.service.operate({ action: 'search_history', ...args, query: item.query + ' absentclue absentmore' })
   assert.equal(absent.supplementaryTotal, 0)
   const named = f.service.ledger.history.list({ ...args, rawSearch: true, query: 'missingclue', _executionNames: ['invoice rounding'] })
   assert.equal(named.supplementaryTotal, 1)

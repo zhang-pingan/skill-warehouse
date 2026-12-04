@@ -3,7 +3,7 @@ import { nowIso, sha256, stableId } from './ids.js'
 import { searchTerms, normalizeSearchText, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview, resolveQueryWeights } from './fts.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 import { historySearchInfo, historyTaskMatch, historyLanePage } from './history-search-info.js'
-import { compileRawRelevance, RawResultPage } from './history-raw-search.js'
+import { compileRawRelevance, rawPartialMatchMinimum, RawResultPage } from './history-raw-search.js'
 
 /** Append a language preference only to generated background prose. */
 export const backgroundLanguage = config => `\nWrite generated human-readable content in ${config.defaultLanguage}. Preserve proper names, schema keys, identifiers, enum values, code, paths, and exact source quotations as written.`
@@ -392,12 +392,14 @@ export class SessionHistory {
     const strictRaw = !_executionNames?.length
     const strictRawTerms = search && strictRaw ? search.match(query) ?? [] : null
     const uniformRaw = strictRaw && search?.fullTerms.length === 1 && normalizeSearchText(query).trim() === search.fullTerms[0]
+    const partialMinimum = search && rawSearch ? rawPartialMatchMinimum(search.fullTerms) : null
     const rawRank = search && sort !== 'recent' && !uniformRaw ? compileRawRelevance(search, true, strictRaw) : null
-    const rawPage = rawRank ? new RawResultPage(pageEnd) : null
+    const rawPage = rawRank || partialMinimum !== null ? new RawResultPage(pageEnd) : null
     const rawPhrase = _matchPreviews && search && compileHistoryPreviewPhrase(query)
     const explainRaw = search && compileRawRelevance(search, sort !== 'recent', strictRaw)
+    const explainPartial = partialMinimum !== null && compileRawRelevance(search, sort !== 'recent', false)
     let rawShown = 0
-    const formatRaw = ({ message, text, matched, rank }) => {
+    const formatRaw = ({ message, text, matched, rank, partial = false }) => {
       const content = _matchPreviews ? historyMatchPreview(text, [supplementaryTerms], rawPhrase) : text.slice(0, 240)
       const matchedTerms = search.fullTerms.filter(term => matched.includes(term))
       const score = rank ?? explainRaw(normalizeSearchText(text), matched)
@@ -405,7 +407,8 @@ export class SessionHistory {
       const row = {id:message.message_id,historyMessageId:message.message_id,type:'raw-hit',state:message.ownership,content,evidenceId:message.evidence_id,sessionId:message.external_id,sourceSystem:message.system,recordedAt:message.occurred_at,
         matchedTerms, snippetTruncated: content !== text,
         missingTerms: search.fullTerms.filter(term => !matched.includes(term)),
-        match: { origin: 'unassigned-source', extent: matchedTerms.length === search.fullTerms.length ? 'all-terms' : 'supplemental-name',
+        match: { origin: 'unassigned-source', extent: partial ? 'partial-terms' : matchedTerms.length === search.fullTerms.length ? 'all-terms' : 'supplemental-name',
+          ...(partial ? { minimumFullTerms: partialMinimum } : {}),
           supplementalNames: search.supplemental.filter(term => matched.includes(term)), weakTerms: [...search.fragments.keys()].filter(term => matched.includes(term)),
           topicTerms: search.topics.filter(term => matched.includes(term)) },
         relevance: { order: sort === 'recent' ? 'recent' : 'relevance', rank: pageStart + (++rawShown), full: score.full,
@@ -421,13 +424,19 @@ export class SessionHistory {
       if (redaction && redaction !== 'none') continue
       const text = this.body(message)
       const normalized = normalizeSearchText(text)
-      if (!search.matchesSupplementary(normalized, true)) continue
-      if (rawPage) {
-        const matched = strictRawTerms ?? search.matchNormalized(normalized) ?? []
-        rawPage.add({ message, text, matched, rank: rawRank(normalized, matched), order: supplementaryTotal })
-      } else if (supplementaryTotal >= pageStart && supplementaryTotal < pageEnd) {
-        supplementary.push(formatRaw({ message, text, matched: search.match(text) ?? [] }))
-      }
+      const supplementalName = search.matchesSupplementalName(normalized, true)
+      let fullMatches = search.matchFullNormalized(normalized, partialMinimum ?? search.fullTerms.length) ?? []
+      if (supplementalName && fullMatches.length !== search.fullTerms.length) fullMatches = search.matchFullNormalized(normalized) ?? []
+      const strict = fullMatches.length === search.fullTerms.length || supplementalName
+      let matched = strict && strictRawTerms ? strictRawTerms : strict ? search.matchNormalized(normalized) ?? [] : fullMatches
+      const matchedFull = search.fullTerms.filter(term => matched.includes(term))
+      const partial = !strict && partialMinimum !== null && matchedFull.length === partialMinimum
+      if (!strict && !partial) continue
+      if (partial) matched = search.matchPartialNormalized(normalized, matched) ?? matched
+      const rank = partial ? explainPartial(normalized, matched) : rawRank ? rawRank(normalized, matched) : explainRaw(normalized, matched)
+      const row = { message, text, matched, rank, strict, sort, partial, order: supplementaryTotal }
+      if (rawPage) rawPage.add(row)
+      else if (supplementaryTotal >= pageStart && supplementaryTotal < pageEnd) supplementary.push(formatRaw(row))
       supplementaryTotal++
     }
     if (rawPage) supplementary.push(...rawPage.page(pageStart).map(formatRaw))

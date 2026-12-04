@@ -18,9 +18,16 @@ export function compileRawRelevance(search, weighted, strictOnly = false) {
   }
 }
 
+/** Require all but one complete query term and disable partial recall for identifiers. */
+export function rawPartialMatchMinimum(terms) {
+  return terms.length >= 3 && !terms.some(term => /[\p{N}_]/u.test(term)) ? terms.length - 1 : null
+}
+
 /** Compare relevance grades, then the source iterator's deterministic time/ID order. */
 export function compareRawRelevance(a, b) {
   const left = a.rank, right = b.rank
+  if (a.strict !== b.strict) return a.strict ? -1 : 1
+  if (a.sort === 'recent') return a.order - b.order
   return right.full - left.full || Number(right.literal) - Number(left.literal) || right.supplemental - left.supplemental ||
     right.queryWeight - left.queryWeight || right.weak - left.weak ||
     (!left.literal && (right.coverage - left.coverage || (left.width === right.width ? 0 : left.width - right.width))) || a.order - b.order

@@ -230,12 +230,34 @@ export function compileLexicalSearch(query, names = [], topics = []) {
     phrase: term.includes(' '),
   }))
   const strict = compileSearchTermGroups([searchTerms(query)])
+  const strictTerms = searchTerms(query).map(normalizeSearchText)
   const matchNormalized = value => {
     let matched
     for (const { term, pattern, phrase } of matchers) {
       if ((phrase || value.includes(term)) && (!pattern || pattern.test(value))) (matched ??= []).push(term)
     }
     return matched
+  }
+  const fullMatchers = matchers.filter(({ term }) => explicit.has(term))
+  const matchFullNormalized = (value, minimumMatches = 0) => {
+    let matched
+    for (const [index, { term, pattern, phrase }] of fullMatchers.entries()) {
+      if ((phrase || value.includes(term)) && (!pattern || pattern.test(value))) (matched ??= []).push(term)
+      else if (minimumMatches && (matched?.length ?? 0) + fullMatchers.length - index - 1 < minimumMatches) return matched
+    }
+    return matched
+  }
+  const matchPartialNormalized = (value, fullMatched) => {
+    let matched
+    for (const { term, pattern, phrase } of matchers) {
+      if (explicit.has(term)) continue
+      if ((phrase || value.includes(term)) && (!pattern || pattern.test(value))) (matched ??= [...fullMatched]).push(term)
+    }
+    return matched ?? fullMatched
+  }
+  const matchesRawStrict = (value, matched) => {
+    const full = new Set(matched)
+    return strictTerms.every(term => full.has(term) || substringTerm.test(term) && value.includes(term))
   }
   const rankTerms = (matched, metadataTerms = []) => {
     let explicitCount = 0
@@ -254,7 +276,7 @@ export function compileLexicalSearch(query, names = [], topics = []) {
     return { explicitCount, supplementalCount, fragmentScore, weakCount, metadataCount: metadataTerms.filter(term => explicit.has(term)).length }
   }
   return {
-    fullTerms, supplemental, fragments, topics, weakTerms, matchNormalized, rankTerms,
+    fullTerms, strictTerms, supplemental, fragments, topics, weakTerms, matchNormalized, matchFullNormalized, matchPartialNormalized, matchesRawStrict, rankTerms,
     match: text => matchNormalized(normalizeSearchText(text)),
     minimum,
     rank(row, matched, metadataTerms) {
@@ -263,6 +285,10 @@ export function compileLexicalSearch(query, names = [], topics = []) {
     matchesSupplementary(text, alreadyNormalized = false) {
       const value = alreadyNormalized ? text : normalizeSearchText(text)
       return strict(value, true) || labelMatchers.some(pattern => pattern.test(value))
+    },
+    matchesSupplementalName(text, alreadyNormalized = false) {
+      const value = alreadyNormalized ? text : normalizeSearchText(text)
+      return labelMatchers.some(pattern => pattern.test(value))
     },
   }
 }

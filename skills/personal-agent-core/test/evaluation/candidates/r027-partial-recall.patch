@@ -1,0 +1,91 @@
+diff --git a/skills/personal-agent-core/lib/fts.js b/skills/personal-agent-core/lib/fts.js
+index 7ee2074..c5441af 100644
+--- a/skills/personal-agent-core/lib/fts.js
++++ b/skills/personal-agent-core/lib/fts.js
+@@ -232,0 +233 @@ export function compileLexicalSearch(query, names = [], topics = []) {
++  const strictTerms = searchTerms(query).map(normalizeSearchText)
+@@ -239,0 +241,21 @@ export function compileLexicalSearch(query, names = [], topics = []) {
++  const fullMatchers = matchers.filter(({ term }) => explicit.has(term))
++  const matchFullNormalized = (value, minimumMatches = 0) => {
++    let matched
++    for (const [index, { term, pattern, phrase }] of fullMatchers.entries()) {
++      if ((phrase || value.includes(term)) && (!pattern || pattern.test(value))) (matched ??= []).push(term)
++      else if (minimumMatches && (matched?.length ?? 0) + fullMatchers.length - index - 1 < minimumMatches) return matched
++    }
++    return matched
++  }
++  const matchPartialNormalized = (value, fullMatched) => {
++    let matched
++    for (const { term, pattern, phrase } of matchers) {
++      if (explicit.has(term)) continue
++      if ((phrase || value.includes(term)) && (!pattern || pattern.test(value))) (matched ??= [...fullMatched]).push(term)
++    }
++    return matched ?? fullMatched
++  }
++  const matchesRawStrict = (value, matched) => {
++    const full = new Set(matched)
++    return strictTerms.every(term => full.has(term) || substringTerm.test(term) && value.includes(term))
++  }
+@@ -257 +279 @@ export function compileLexicalSearch(query, names = [], topics = []) {
+-    fullTerms, supplemental, fragments, topics, weakTerms, matchNormalized, rankTerms,
++    fullTerms, strictTerms, supplemental, fragments, topics, weakTerms, matchNormalized, matchFullNormalized, matchPartialNormalized, matchesRawStrict, rankTerms,
+@@ -266,0 +289,4 @@ export function compileLexicalSearch(query, names = [], topics = []) {
++    matchesSupplementalName(text, alreadyNormalized = false) {
++      const value = alreadyNormalized ? text : normalizeSearchText(text)
++      return labelMatchers.some(pattern => pattern.test(value))
++    },
+diff --git a/skills/personal-agent-core/lib/history-raw-search.js b/skills/personal-agent-core/lib/history-raw-search.js
+index 75362fe..aed3e37 100644
+--- a/skills/personal-agent-core/lib/history-raw-search.js
++++ b/skills/personal-agent-core/lib/history-raw-search.js
+@@ -20,0 +21,5 @@ export function compileRawRelevance(search, weighted, strictOnly = false) {
++/** Require all but one complete query term and disable partial recall for identifiers. */
++export function rawPartialMatchMinimum(terms) {
++  return terms.length >= 3 && !terms.some(term => /[\p{N}_]/u.test(term)) ? terms.length - 1 : null
++}
++
+@@ -23,0 +29,2 @@ export function compareRawRelevance(a, b) {
++  if (a.strict !== b.strict) return a.strict ? -1 : 1
++  if (a.sort === 'recent') return a.order - b.order
+diff --git a/skills/personal-agent-core/lib/session-history.js b/skills/personal-agent-core/lib/session-history.js
+index 24ee3f7..182deaa 100644
+--- a/skills/personal-agent-core/lib/session-history.js
++++ b/skills/personal-agent-core/lib/session-history.js
+@@ -6 +6 @@ import { historySearchInfo, historyTaskMatch, historyLanePage } from './history-
+-import { compileRawRelevance, RawResultPage } from './history-raw-search.js'
++import { compileRawRelevance, rawPartialMatchMinimum, RawResultPage } from './history-raw-search.js'
+@@ -394,0 +395 @@ export class SessionHistory {
++    const partialMinimum = search && rawSearch ? rawPartialMatchMinimum(search.fullTerms) : null
+@@ -396 +397 @@ export class SessionHistory {
+-    const rawPage = rawRank ? new RawResultPage(pageEnd) : null
++    const rawPage = rawRank || partialMinimum !== null ? new RawResultPage(pageEnd) : null
+@@ -398,0 +400 @@ export class SessionHistory {
++    const explainPartial = partialMinimum !== null && compileRawRelevance(search, sort !== 'recent', false)
+@@ -400 +402 @@ export class SessionHistory {
+-    const formatRaw = ({ message, text, matched, rank }) => {
++    const formatRaw = ({ message, text, matched, rank, partial = false }) => {
+@@ -408 +410,2 @@ export class SessionHistory {
+-        match: { origin: 'unassigned-source', extent: matchedTerms.length === search.fullTerms.length ? 'all-terms' : 'supplemental-name',
++        match: { origin: 'unassigned-source', extent: partial ? 'partial-terms' : matchedTerms.length === search.fullTerms.length ? 'all-terms' : 'supplemental-name',
++          ...(partial ? { minimumFullTerms: partialMinimum } : {}),
+@@ -424,7 +427,13 @@ export class SessionHistory {
+-      if (!search.matchesSupplementary(normalized, true)) continue
+-      if (rawPage) {
+-        const matched = strictRawTerms ?? search.matchNormalized(normalized) ?? []
+-        rawPage.add({ message, text, matched, rank: rawRank(normalized, matched), order: supplementaryTotal })
+-      } else if (supplementaryTotal >= pageStart && supplementaryTotal < pageEnd) {
+-        supplementary.push(formatRaw({ message, text, matched: search.match(text) ?? [] }))
+-      }
++      const supplementalName = search.matchesSupplementalName(normalized, true)
++      let fullMatches = search.matchFullNormalized(normalized, partialMinimum ?? search.fullTerms.length) ?? []
++      if (supplementalName && fullMatches.length !== search.fullTerms.length) fullMatches = search.matchFullNormalized(normalized) ?? []
++      const strict = fullMatches.length === search.fullTerms.length || supplementalName
++      let matched = strict && strictRawTerms ? strictRawTerms : strict ? search.matchNormalized(normalized) ?? [] : fullMatches
++      const matchedFull = search.fullTerms.filter(term => matched.includes(term))
++      const partial = !strict && partialMinimum !== null && matchedFull.length === partialMinimum
++      if (!strict && !partial) continue
++      if (partial) matched = search.matchPartialNormalized(normalized, matched) ?? matched
++      const rank = partial ? explainPartial(normalized, matched) : rawRank ? rawRank(normalized, matched) : explainRaw(normalized, matched)
++      const row = { message, text, matched, rank, strict, sort, partial, order: supplementaryTotal }
++      if (rawPage) rawPage.add(row)
++      else if (supplementaryTotal >= pageStart && supplementaryTotal < pageEnd) supplementary.push(formatRaw(row))

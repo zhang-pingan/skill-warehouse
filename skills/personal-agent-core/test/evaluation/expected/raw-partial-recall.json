@@ -1,0 +1,267 @@
+{
+  "query": "carrier parcel handoff deadline",
+  "results": {
+    "search_history": {
+      "total": 2,
+      "rows": [
+        {
+          "id": "source-4-target",
+          "matchedTerms": [
+            "carrier",
+            "parcel",
+            "handoff"
+          ],
+          "missingTerms": [
+            "deadline"
+          ],
+          "match": {
+            "origin": "unassigned-source",
+            "extent": "partial-terms",
+            "minimumFullTerms": 3,
+            "supplementalNames": [],
+            "weakTerms": [],
+            "topicTerms": []
+          },
+          "relevance": {
+            "order": "relevance",
+            "rank": 1,
+            "full": 3,
+            "expression": "terms",
+            "supplemental": 0,
+            "weak": 0,
+            "local": {
+              "coverage": 3,
+              "width": 22
+            }
+          },
+          "preview": {
+            "coveredTerms": [
+              "carrier",
+              "parcel",
+              "handoff"
+            ],
+            "unshownTerms": [],
+            "truncated": false
+          },
+          "next": {
+            "action": "memory_get",
+            "historyMessageId": "source-4-target"
+          }
+        },
+        {
+          "id": "source-4-hard-negative",
+          "matchedTerms": [
+            "carrier",
+            "parcel",
+            "handoff"
+          ],
+          "missingTerms": [
+            "deadline"
+          ],
+          "match": {
+            "origin": "unassigned-source",
+            "extent": "partial-terms",
+            "minimumFullTerms": 3,
+            "supplementalNames": [],
+            "weakTerms": [],
+            "topicTerms": []
+          },
+          "relevance": {
+            "order": "relevance",
+            "rank": 2,
+            "full": 3,
+            "expression": "terms",
+            "supplemental": 0,
+            "weak": 0,
+            "local": {
+              "coverage": 2,
+              "width": 236
+            }
+          },
+          "preview": {
+            "coveredTerms": [
+              "parcel",
+              "handoff"
+            ],
+            "unshownTerms": [
+              "carrier"
+            ],
+            "truncated": true
+          },
+          "next": {
+            "action": "memory_get",
+            "historyMessageId": "source-4-hard-negative"
+          }
+        }
+      ]
+    },
+    "memory_search": {
+      "total": 2,
+      "rows": [
+        {
+          "id": "source-4-target",
+          "matchedTerms": [
+            "carrier",
+            "parcel",
+            "handoff"
+          ],
+          "missingTerms": [
+            "deadline"
+          ],
+          "match": {
+            "origin": "unassigned-source",
+            "extent": "partial-terms",
+            "minimumFullTerms": 3,
+            "supplementalNames": [],
+            "weakTerms": [],
+            "topicTerms": []
+          },
+          "relevance": {
+            "order": "relevance",
+            "rank": 1,
+            "full": 3,
+            "expression": "terms",
+            "supplemental": 0,
+            "weak": 0,
+            "local": {
+              "coverage": 3,
+              "width": 22
+            }
+          },
+          "preview": {
+            "coveredTerms": [
+              "carrier",
+              "parcel",
+              "handoff"
+            ],
+            "unshownTerms": [],
+            "truncated": false
+          },
+          "next": {
+            "action": "memory_get",
+            "historyMessageId": "source-4-target"
+          }
+        },
+        {
+          "id": "source-4-hard-negative",
+          "matchedTerms": [
+            "carrier",
+            "parcel",
+            "handoff"
+          ],
+          "missingTerms": [
+            "deadline"
+          ],
+          "match": {
+            "origin": "unassigned-source",
+            "extent": "partial-terms",
+            "minimumFullTerms": 3,
+            "supplementalNames": [],
+            "weakTerms": [],
+            "topicTerms": []
+          },
+          "relevance": {
+            "order": "relevance",
+            "rank": 2,
+            "full": 3,
+            "expression": "terms",
+            "supplemental": 0,
+            "weak": 0,
+            "local": {
+              "coverage": 2,
+              "width": 236
+            }
+          },
+          "preview": {
+            "coveredTerms": [
+              "parcel",
+              "handoff"
+            ],
+            "unshownTerms": [
+              "carrier"
+            ],
+            "truncated": true
+          },
+          "next": {
+            "action": "memory_get",
+            "historyMessageId": "source-4-hard-negative"
+          }
+        }
+      ]
+    },
+    "route": {
+      "blocked": true,
+      "code": "EXECUTION_TARGET_NOT_FOUND",
+      "target": null,
+      "lead": [
+        {
+          "id": "source-4-target",
+          "match": {
+            "origin": "unassigned-source",
+            "extent": "partial-terms",
+            "minimumFullTerms": 3,
+            "supplementalNames": [],
+            "weakTerms": [],
+            "topicTerms": []
+          },
+          "missingTerms": [
+            "deadline"
+          ]
+        },
+        {
+          "id": "source-4-hard-negative",
+          "match": {
+            "origin": "unassigned-source",
+            "extent": "partial-terms",
+            "minimumFullTerms": 3,
+            "supplementalNames": [],
+            "weakTerms": [],
+            "topicTerms": []
+          },
+          "missingTerms": [
+            "deadline"
+          ]
+        }
+      ],
+      "supplementaryTotal": 2,
+      "taskCount": 0
+    },
+    "execute": {
+      "blocked": true,
+      "code": "EXECUTION_TARGET_NOT_FOUND",
+      "target": null,
+      "lead": [
+        {
+          "id": "source-4-target",
+          "match": {
+            "origin": "unassigned-source",
+            "extent": "partial-terms",
+            "minimumFullTerms": 3,
+            "supplementalNames": [],
+            "weakTerms": [],
+            "topicTerms": []
+          },
+          "missingTerms": [
+            "deadline"
+          ]
+        },
+        {
+          "id": "source-4-hard-negative",
+          "match": {
+            "origin": "unassigned-source",
+            "extent": "partial-terms",
+            "minimumFullTerms": 3,
+            "supplementalNames": [],
+            "weakTerms": [],
+            "topicTerms": []
+          },
+          "missingTerms": [
+            "deadline"
+          ]
+        }
+      ],
+      "supplementaryTotal": 2,
+      "taskCount": 0
+    }
+  }
+}
