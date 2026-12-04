@@ -23,25 +23,28 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 
 本目录根部的 JavaScript 与 JSON 文件保存执行、评分、评测自检、语料和机器可读协议；`docs/` 保存评测文档，`results/` 保存冻结证据。方案与逐步验证文档仅在任务进行期间维护；任务结束后将可持续使用的规则并入本说明及对应主题，删除临时方案和记录。
 
-当前检索对照为已应用的 R-027 部分匹配召回版，R-026 仍作为直接前序对照，原始 B0 用于累计比较。R-027 的确认集、自然语言回归、真实模型原文读取、三档规模、长原文、查询线程和实际注册工具均按最终源码完成核验；571 项检查通过。生产源码身份和受测范围见[基线索引](baselines.json)及[R-027 应用记录](results/r-027-partial-recall/application/application.json)。确认集 MRR@5 提升 0.833，首位/前五条部分结果精确率为 1.00/0.50；三档资源测量 p95 最大增幅为 6.84%，2,000 条长原文历史入口为 9.69%，均低于 10% 门槛且未使用资源例外。模型读取探针总 token 下降 44.45%，有一次无效 `memory_get` 参数错误保留在结果中；本次没有测试完整主会话回答、自主任务派发、记忆提炼或恢复生命周期。
+当前检索对照为已应用的 R-028 邻近上下文读取指引，R-027 为直接前序对照，原始 B0 用于累计比较。R-028 仅在有 `evidenceId` 的未归属原文结果上增加 `contextRead`；命中、排序和分页保持不变。新的 12 个上下文必需来源族中，模型在三次实际读取内给出有锚点及邻近来源支持的判断从 1/36 提高到 10/36，差值 +25.00 个百分点，按来源族 bootstrap 的 95% 区间为 [+8.33, +41.67] 个百分点。候选无效上下文参数为 0/48，exact-only 负对照无多余邻近读取；模型 token 下降 44.88%，成功上下文读取 p95 增幅 5.58%。全插件检查 573/573，实际注册工具检查 6 组通过，桌面主会话、后台状态与记忆系统已读取核验。完整范围和来源哈希见[基线索引](baselines.json)及[R-028 应用记录](results/r-028-context-guidance/application/application.json)。本实验没有测试完整主会话回答、自主派发、记忆提炼或恢复生命周期。
 
 [R-023 查询词重要性实验](docs/retrieval-validation.md#r-023-历史任务的查询词重要性排序)使用调用模型同一次工具请求提供的 `queryWeights`，通过排序、模型收益与成本、资源和回归门槛，已正式应用。首次任务 IDF 候选因模型成本保护未通过而未应用，补丁及失败结果保留，不能与当前调用者赋权版混用。
 
 [R-024 直接记忆查询词重要性](docs/retrieval-validation.md#r-024-直接记忆的查询词重要性排序)已按用户明确授权应用并更新当前基线。排序及模型专项正向；10k 候选发现 p95 +11.18% 超过 10% 保护门槛的记录保留，未改写为通过。`memory-query-weights.test.js` 随默认检查验证该能力，应用后 535 项通过，实际注册工具与桌面数据读取核验通过。`memory-query-weight-run.js`、`memory-query-weight-model.js`、`memory-query-weight-scale.js` 分别复现排名、真实模型和三档资源，汇总由 `summarize-memory-query-weights.js` 生成；汇总中的原测量判定与用户授权的应用决定分别保存。
 
-三个消息证据实验按顺序推进。R-025 已按用户资源例外授权应用；R-026 通过门槛并应用；R-027 所有预登记质量、安全和资源门槛通过，已应用并更新为当前基线。各项从开始时最近实际应用版本比较，完整范围及共用规则见[实验登记](docs/retrieval-validation.md#后续消息证据实验的共用规则)。
+消息证据实验按顺序串行推进。R-025 按用户资源例外授权应用；R-026 至 R-028 均通过各自门槛并应用，当前基线为 R-028。各项从开始时最近实际应用版本比较，完整范围及共用规则见[实验登记](docs/retrieval-validation.md#后续消息证据实验的共用规则)。
 
 | 顺序 | 实验 | 范围与状态 |
 | --- | --- | --- |
 | 1 | [R-025 任务内消息的强弱词分级与查询词权重排序](docs/retrieval-validation.md#r-025-任务内消息的强弱词分级与查询词权重排序) | 已按用户本次授权应用，资源失败保留；基线更新为 R-025 |
 | 2 | [R-026 未归属原文的相关性排序与片段展示](docs/retrieval-validation.md#r-026-未归属原文的相关性排序与片段展示) | 已通过门槛并应用，原文成员/总数保持；当前基线为 R-026 |
-| 3 | [R-027 未归属原文的部分匹配召回](docs/retrieval-validation.md#r-027-未归属原文的部分匹配召回) | 12 个确认来源族 MRR@5 0 → 0.833，门槛通过并应用；当前基线 |
+| 3 | [R-027 未归属原文的部分匹配召回](docs/retrieval-validation.md#r-027-未归属原文的部分匹配召回) | 12 个确认来源族 MRR@5 0 → 0.833，通过门槛并应用；R-028 的直接前序对照 |
+| 4 | [R-028 未归属原文的邻近上下文读取指引](docs/retrieval-validation.md#r-028-未归属原文的邻近上下文读取指引) | 1/36 → 10/36，+25 pp，bootstrap 95% 下界 +8.33 pp；门槛通过并应用，当前基线 |
 
 R-025 的[代码补丁](candidates/r025-message-preview-ranking.patch)基于 Git `778d851`，已应用到插件；`message-preview-ranking.test.js` 及搜索/关联视图快照随默认检查运行。`message-preview-run.js` 测量实际消息预览和关联视图，`message-preview-model.js` 保存有预算的真实模型取证，`replay-message-preview-model.js` 核对资源调整后的模型输入与来源响应，`message-preview-long-task.js` 分别测量搜索及候选发现。协议和失败测量保留，[原未应用决定](results/r-025-message-ranking/application/pre-authorization-decision.json)与[授权后应用决定](results/r-025-message-ranking/release-decision.json)分开保存。`summarize-message-previews.js RESULT_DIRECTORY reuse` 复现测量汇总并附加实际应用记录，资源判定仍为失败。
 
 R-026 的[生产补丁](candidates/r026-raw-relevance.patch)基于 Git `a62c70b`，`raw-relevance.test.js` 与 `expected/raw-relevance.json` 随默认检查运行。`raw-relevance-run.js` 分别对照排名子步骤及完整片段版，`raw-relevance-model.js` 测量实际原文读取，`raw-relevance-resources.js` 测量三档规模及长原文，`run-raw-relevance-profile.js` 核对隔离 Harness 的实际注册工具，`replay-raw-relevance-model.js` 核对应用后的原始模型输入和来源响应。`summarize-raw-relevance.js RESULT_DIRECTORY` 汇总固定源码的测量及应用记录，独立负对照和无效测量批次按各自范围保留。
 
 R-027 的[生产补丁](candidates/r027-partial-recall.patch)基于 R-026 提交 `5dbf942`，使用 `git apply --unidiff-zero` 复现。`raw-partial-recall.test.js` 与 `expected/raw-partial-recall.json` 随默认检查运行；`raw-partial-recall.js` 生成探索/确认语料并复现预检，`raw-partial-recall-model.js` 测量模型选择原文读取的成功率及用量，`raw-partial-recall-resources.js` 测量 1k/10k/50k 三档及 2,000 条长原文，`run-raw-partial-profile.js` 检查隔离 Harness 的实际注册工具，`replay-raw-partial-model.js` 比较最终源码上的模型输入与原文响应。最终测量、规则和应用记录见 [R-027](docs/retrieval-validation.md#r-027-未归属原文的部分匹配召回)。
+
+R-028 的[生产补丁](candidates/r028-context-guidance.patch)基于 R-027 提交 `772d235`。`raw-context-guidance.test.js` 随默认检查验证上下文读取、`next` 不变及 route/execute 阻断；`raw-context-guidance.js` 生成新的预检和确认来源族；`raw-context-guidance-model.js` 运行真实模型成对读取，最终控制组和候选逐例数据位于忽略的 `results/r-028-context-guidance/`。`raw-partial-profile-probe.js` 通过实际注册工具读取新 `contextRead` 请求，现有隔离 profile 脚本验证该工具路径。应用结果见[R-028](docs/retrieval-validation.md#r-028-未归属原文的邻近上下文读取指引)。
 
 查询词重要性专项由 `query-weight-run.js SOURCE NEW_OUTPUT_DIRECTORY control|candidate explore|confirm` 运行；`query-weight-model.js` 单独测量模型从原始请求生成实际工具参数的效果。`query-weight-scale.js CONTROL CANDIDATE OUTPUT` 固定每档 24 对 AB/BA 独立进程，`query-weight-long-task.js CONTROL CANDIDATE OUTPUT` 固定 24 对、每任务 2,000 条消息；`summarize-query-weights.js RESULT_DIRECTORY` 汇总全部门槛。未传权重的响应一致性、人工赋权排名与实际模型判断分别报告，不推断完整主会话质量或生命周期收益。
 

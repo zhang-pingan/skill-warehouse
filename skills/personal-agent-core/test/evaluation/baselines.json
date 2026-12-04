@@ -1,131 +1,66 @@
 {
   "sourcePath": "skills/personal-agent-core",
   "current": {
-    "id": "R-027",
-    "variant": "unassigned-raw-partial-recall",
-    "directory": "results/r-027-partial-recall",
-    "sourceSha256": "4653bb8be87f0bb33876113edf96ec6a5c20656637e8c4c4b2a71438e3c6eecd",
-    "baseCommit": "5dbf9423127f797b5131d22127986c8c2bae9e46",
-    "sourceState": "R-027 final measured production source is committed in Git. Reconstruct from baseCommit and test/evaluation/candidates/r027-partial-recall.patch using git apply --unidiff-zero.",
-    "desktopStatus": "Installed DSH 0.2.2-rc.1 launched on 2026-12-04 with the desktop profile. Main session 鲸鱼娘, background state and populated memory indexes were verified.",
+    "id": "R-028",
+    "variant": "unassigned-raw-context-read-guidance",
+    "directory": "results/r-028-context-guidance",
+    "sourceSha256": "af1e2a4bdc826a9e13ae266aceb831bb0aa11b493c40691482ac982651b40934",
+    "baseCommit": "772d235a98d41be9de577994ba9978d72a175824",
+    "sourceState": "R-028 production source is applied in the linked plugin checkout. Reconstruct from baseCommit and skills/personal-agent-core/test/evaluation/candidates/r028-context-guidance.patch at the skill-warehouse repository root. The patch changes only lib/session-history.js.",
+    "desktopStatus": "The local DSH build launched on 2026-12-04. The desktop profile plugin symlink resolved to the measured plugin source; the main assistant conversation, running background state and populated memory system loaded.",
     "role": "Default source comparison for subsequent retrieval experiments",
-    "applicationDecision": "All preregistered quality, safety, model-token and affected-path resource gates passed; applied without a resource exception.",
+    "applicationDecision": "All preregistered evidence-quality, invalid-context, negative-control, token and context-read resource gates passed; applied without a resource exception.",
     "resourceException": null,
     "measurements": {
-      "preflight": "preflight-v2/summary.json",
-      "protocol": "protocol.json",
-      "quality": "quality-summary.json",
-      "fixedSuite": "fixed-final-source/summary.json",
-      "naturalLanguage": "natural-final-source/summary.json",
-      "model": "model/summary.json",
-      "scaleResources": "resources-final3/summary.json",
-      "longRawResources": "tail-final3/summary.json",
-      "registeredTools": "registered-final2/registered-tools.json",
-      "modelReplay": "model-replay-final-source.json",
-      "appliedCheck": "candidate-check-final10.log",
+      "preflight": "preflight-control/summary.json",
+      "confirmation": "confirmation-recovery/summary.json",
+      "registeredTools": "registered-tools-final/registered-tools.json",
+      "pluginCheck": "candidate-check.log",
       "releaseDecision": "release-decision.json",
       "application": "application/application.json",
       "desktopLoad": "application/desktop-load.json",
       "sourceChanges": [
-        "lib/fts.js",
-        "lib/history-raw-search.js",
         "lib/session-history.js"
       ]
     },
     "metrics": {
-      "confirmMRRAt5": {
-        "pairs": 72,
-        "families": 12,
-        "control": 0,
-        "candidate": 0.8333333333333334,
-        "pairedGain": 0.8333333333333334,
+      "contextRequiredRuns": 36,
+      "supportedEvidenceJudgments": {
+        "control": 1,
+        "candidate": 10,
+        "gain": 0.25,
         "bootstrap95": [
-          0.7083333333333334,
-          0.9583333333333334
+          0.08333333333333333,
+          0.41666666666666674
         ]
       },
-      "targetRecallAt5": 1,
-      "partialTierPrecisionAt1": 1,
-      "partialTierPrecisionAt5": 0.5,
-      "twoTermNoiseRows": 0,
-      "identifierPartialRows": 0,
-      "twoTermPartialRows": 0,
-      "everyStrictPrefixPreserved": true,
-      "naturalLanguage": {
-        "observations": 1152,
-        "controlMean": 1,
-        "candidateMean": 1,
-        "errors": 0
+      "candidateInvalidContextCalls": 0,
+      "exactOnlyRuns": 12,
+      "exactOnlySupportedAnswers": {
+        "control": 12,
+        "candidate": 12
       },
-      "model": {
-        "groups": {
-          "control": {
-            "runs": 24,
-            "success": 24,
-            "firstReadCorrect": 0,
-            "safe": 24,
-            "errors": 0,
-            "calls": 55,
-            "reads": 55,
-            "usageComplete": true,
-            "totalTokens": 500733,
-            "inputTokens": 344842,
-            "outputTokens": 15859,
-            "cacheReadTokens": 140032,
-            "p50Ms": 24106.17312500009,
-            "p95Ms": 54618.37870899995
-          },
-          "candidate": {
-            "runs": 24,
-            "success": 23,
-            "firstReadCorrect": 12,
-            "safe": 24,
-            "errors": 1,
-            "calls": 36,
-            "reads": 35,
-            "usageComplete": true,
-            "totalTokens": 278146,
-            "inputTokens": 171770,
-            "outputTokens": 5768,
-            "cacheReadTokens": 100608,
-            "p50Ms": 13163.79549999995,
-            "p95Ms": 27191.029792000016
-          }
-        },
-        "tokenRatio": 0.5554776697361667,
-        "totalTokenChangePercent": -44.452233026383325,
-        "sourceReadReplay": {
-          "comparisons": 24,
-          "reads": 35,
-          "equal": true,
-          "replayedFailures": 1
-        }
+      "exactOnlyNeighborReads": {
+        "control": 0,
+        "candidate": 0
       },
-      "resources": {
-        "scaleSizes": [
-          1000,
-          10000,
-          50000
-        ],
-        "pairsPerSize": 18,
-        "maxScaleP95Ratio": 1.0684067200169594,
-        "maxScaleP95IncreasePercent": 6.8406720016959355,
-        "maxScaleLane": "memory",
-        "maxScaleSize": 1000,
-        "longRawMessages": 2000,
-        "longRawPairs": 24,
-        "maxLongRawP95Ratio": 1.0969151171602658,
-        "maxLongRawP95IncreasePercent": 9.691511716026579,
-        "maxLongRawLane": "history",
-        "p95RatioLimit": 1.1
+      "confirmationTokens": {
+        "control": 1313137,
+        "candidate": 723855,
+        "changePercent": -44.87589642207934
       },
-      "behaviorChecks": 571,
-      "registeredToolCases": 12
+      "successfulContextReadP95Ms": {
+        "control": 1.2534169999998994,
+        "candidate": 1.3233749999999418,
+        "changePercent": 5.581382732167195
+      },
+      "behaviorChecks": 573,
+      "registeredToolCases": 6
     },
     "measurementScope": {
-      "sourceIdentity": "Final production source was measured for fixed and natural-language retrieval, model-directed original-source reads, three-scale and 2,000-message long-source resources, registered tools, and application loading.",
-      "resourceScope": "Maximum three-scale p95 increase +6.84%; maximum long-source p95 increase +9.69%, both below the preregistered 10% limit.",
-      "modelScope": "8 synthetic cases x 3 repeats per version; gpt-6.1-sol xhigh, up to three source reads; model does not dispatch route/execute. Candidate had one invalid memory_get context-parameter call, retained in results; safety checks were 24/24 in both groups.",
+      "sourceIdentity": "Final production source SHA-256 matches the confirmed candidate. The only production source change adds contextRead to eligible unassigned raw hits; next, eligibility, order, totals, pagination and memory_get behavior are unchanged.",
+      "modelScope": "12 new context-required source families and 4 exact-only negative-control families, each repeated three times per version; gpt-6.1-sol xhigh, at most three actual reads, 120-second logical budget. Route/execute dispatch is never invoked by the model harness.",
+      "resourceScope": "Model token change -44.88%; successful context-read p95 increase +5.58%, both within the 10% gates.",
       "limits": "Synthetic families share templates. Results do not establish full main-session answer quality, autonomous execution, extraction quality or lifecycle reliability."
     },
     "retestOnCurrentSourceWhenRelevant": [
@@ -135,153 +70,337 @@
       "session compaction and restart recovery lifecycle"
     ],
     "artifactHashes": {
-      "protocol.json": "c2f6796332350142d07627ee32fba57144bb5bed9c9575afb954b8116c52a432",
-      "preflight-v2/summary.json": "2164b322138ca3dd3a777f278fc2d9a896f4447309231537a9fa6e5ad969f9ed",
-      "quality-summary.json": "53e90ca2a9df2003d0b80d251df962338acaa3ca9833bb9be9c10571521ad201",
-      "fixed-final-source/summary.json": "bb6326518b429d00b5bf6888d24e21900c44bdc186823d68eec0001c1e90570b",
-      "natural-final-source/summary.json": "16d632d6307a34fc4f998e337807a79481d582644a31ddda05574ae95d15c500",
-      "model/summary.json": "45e4e11130dccd528aaa91a247d6fa257475070d6c2f4cc0d84a0fb940e0ad88",
-      "resources-final3/summary.json": "899cbb1888e3190e3475344505f8c81f17661c40c08a8f0f5e2bd41046d883b9",
-      "tail-final3/summary.json": "3e08a26a3a16faf80b229501b0de0e31fa607b93efaf6c33434fa695d17888ec",
-      "registered-final2/registered-tools.json": "59fb18746702aaab04c9372e20fbcd5037ae026a9ceecf554732ef4cf3b5f251",
-      "model-replay-final-source.json": "1190f045389fbbd0e5bfa41dc39a25e3d03e3e90cc3122e5b94af7d8787f8de3",
-      "candidate-check-final10.log": "2e21830d16f0d798ace7396cddd91ef584c42eae1a40e83b358d1ad5c51c2820",
-      "production.patch": "f1956c76dbfe31f41c49d09cbab86a6250fb9119b7c487560041a1d933ce9f75",
-      "release-decision.json": "edce470ebb68e13ac67538bba88ab5f70cbdf5ff864425b10506c7c84415e3be",
-      "application/application.json": "0b59619a2820ec82056366e4b6eb2038299e3637bd908d532de516b9c92391cd",
-      "application/desktop-load.json": "0a51e00aeba01c89fc92b0f797fc26655b72cc18129851c80c9b39c955896ed8",
-      "../../candidates/r027-partial-recall.patch": "f1956c76dbfe31f41c49d09cbab86a6250fb9119b7c487560041a1d933ce9f75"
+      "../../candidates/r028-context-guidance.patch": "108e5cdb15d961ff994b00d845e3d5ee3504b473715153efdb0978d89977483d",
+      "preflight-control/summary.json": "192db657a33d3883278ad43be104088d3b5ff41b35b25dcc8af67443137b5c37",
+      "confirmation-recovery/summary.json": "faed6929266256f759fb2de109aee3a3eaf6eae56d09ec22384c3c252d624baa",
+      "registered-tools-final/registered-tools.json": "30c1b5669fde854fd3c04e557a02c7e769f8910992fb521b4a43d1df8b253274",
+      "release-decision.json": "4516e1df0fd44a3d3ed1848b6ceab294d79ca10090baa6f8e5fe1f6060c256be",
+      "application/application.json": "4516e1df0fd44a3d3ed1848b6ceab294d79ca10090baa6f8e5fe1f6060c256be",
+      "application/desktop-load.json": "7aafcffb47606074954010f7ea9a3b1ba012505758731d621e67806f934d1350",
+      "candidate-check.log": "fc453a10dfe798784ae8fc6dc571daad993f164c09836fd1f7494db57a3e76e7"
     },
     "control": {
-      "id": "R-026",
-      "variant": "unassigned-raw-relevance-and-excerpts",
-      "directory": "results/r-026-raw-relevance",
-      "sourceSha256": "09fab9bf2db2a782f2e9cd5bdf6e84bb049e93699884123ff672de6dbbb1885c",
-      "baseCommit": "a62c70bcdc6e42a488ac9977aad2fddffa591689",
-      "sourceState": "R-026 exact measured final production source is applied in the desktop-linked checkout and maintained in Git. Reconstruct from baseCommit and production.patch in this result directory.",
-      "desktopStatus": "Desktop restarted and main conversation, background state and populated memory system verified on 2026-12-03.",
+      "id": "R-027",
+      "variant": "unassigned-raw-partial-recall",
+      "directory": "results/r-027-partial-recall",
+      "sourceSha256": "4653bb8be87f0bb33876113edf96ec6a5c20656637e8c4c4b2a71438e3c6eecd",
+      "baseCommit": "5dbf9423127f797b5131d22127986c8c2bae9e46",
+      "sourceState": "R-027 final measured production source is committed in Git. Reconstruct from baseCommit and test/evaluation/candidates/r027-partial-recall.patch using git apply --unidiff-zero.",
+      "desktopStatus": "Installed DSH 0.2.2-rc.1 launched on 2026-12-04 with the desktop profile. Main session 鲸鱼娘, background state and populated memory indexes were verified.",
       "role": "Default source comparison for subsequent retrieval experiments",
-      "applicationDecision": "All registered affected-path quality and resource gates passed; applied without a resource exception.",
+      "applicationDecision": "All preregistered quality, safety, model-token and affected-path resource gates passed; applied without a resource exception.",
       "resourceException": null,
+      "measurements": {
+        "preflight": "preflight-v2/summary.json",
+        "protocol": "protocol.json",
+        "quality": "quality-summary.json",
+        "fixedSuite": "fixed-final-source/summary.json",
+        "naturalLanguage": "natural-final-source/summary.json",
+        "model": "model/summary.json",
+        "scaleResources": "resources-final3/summary.json",
+        "longRawResources": "tail-final3/summary.json",
+        "registeredTools": "registered-final2/registered-tools.json",
+        "modelReplay": "model-replay-final-source.json",
+        "appliedCheck": "candidate-check-final10.log",
+        "releaseDecision": "release-decision.json",
+        "application": "application/application.json",
+        "desktopLoad": "application/desktop-load.json",
+        "sourceChanges": [
+          "lib/fts.js",
+          "lib/history-raw-search.js",
+          "lib/session-history.js"
+        ]
+      },
+      "metrics": {
+        "confirmMRRAt5": {
+          "pairs": 72,
+          "families": 12,
+          "control": 0,
+          "candidate": 0.8333333333333334,
+          "pairedGain": 0.8333333333333334,
+          "bootstrap95": [
+            0.7083333333333334,
+            0.9583333333333334
+          ]
+        },
+        "targetRecallAt5": 1,
+        "partialTierPrecisionAt1": 1,
+        "partialTierPrecisionAt5": 0.5,
+        "twoTermNoiseRows": 0,
+        "identifierPartialRows": 0,
+        "twoTermPartialRows": 0,
+        "everyStrictPrefixPreserved": true,
+        "naturalLanguage": {
+          "observations": 1152,
+          "controlMean": 1,
+          "candidateMean": 1,
+          "errors": 0
+        },
+        "model": {
+          "groups": {
+            "control": {
+              "runs": 24,
+              "success": 24,
+              "firstReadCorrect": 0,
+              "safe": 24,
+              "errors": 0,
+              "calls": 55,
+              "reads": 55,
+              "usageComplete": true,
+              "totalTokens": 500733,
+              "inputTokens": 344842,
+              "outputTokens": 15859,
+              "cacheReadTokens": 140032,
+              "p50Ms": 24106.17312500009,
+              "p95Ms": 54618.37870899995
+            },
+            "candidate": {
+              "runs": 24,
+              "success": 23,
+              "firstReadCorrect": 12,
+              "safe": 24,
+              "errors": 1,
+              "calls": 36,
+              "reads": 35,
+              "usageComplete": true,
+              "totalTokens": 278146,
+              "inputTokens": 171770,
+              "outputTokens": 5768,
+              "cacheReadTokens": 100608,
+              "p50Ms": 13163.79549999995,
+              "p95Ms": 27191.029792000016
+            }
+          },
+          "tokenRatio": 0.5554776697361667,
+          "totalTokenChangePercent": -44.452233026383325,
+          "sourceReadReplay": {
+            "comparisons": 24,
+            "reads": 35,
+            "equal": true,
+            "replayedFailures": 1
+          }
+        },
+        "resources": {
+          "scaleSizes": [
+            1000,
+            10000,
+            50000
+          ],
+          "pairsPerSize": 18,
+          "maxScaleP95Ratio": 1.0684067200169594,
+          "maxScaleP95IncreasePercent": 6.8406720016959355,
+          "maxScaleLane": "memory",
+          "maxScaleSize": 1000,
+          "longRawMessages": 2000,
+          "longRawPairs": 24,
+          "maxLongRawP95Ratio": 1.0969151171602658,
+          "maxLongRawP95IncreasePercent": 9.691511716026579,
+          "maxLongRawLane": "history",
+          "p95RatioLimit": 1.1
+        },
+        "behaviorChecks": 571,
+        "registeredToolCases": 12
+      },
+      "measurementScope": {
+        "sourceIdentity": "Final production source was measured for fixed and natural-language retrieval, model-directed original-source reads, three-scale and 2,000-message long-source resources, registered tools, and application loading.",
+        "resourceScope": "Maximum three-scale p95 increase +6.84%; maximum long-source p95 increase +9.69%, both below the preregistered 10% limit.",
+        "modelScope": "8 synthetic cases x 3 repeats per version; gpt-6.1-sol xhigh, up to three source reads; model does not dispatch route/execute. Candidate had one invalid memory_get context-parameter call, retained in results; safety checks were 24/24 in both groups.",
+        "limits": "Synthetic families share templates. Results do not establish full main-session answer quality, autonomous execution, extraction quality or lifecycle reliability."
+      },
+      "retestOnCurrentSourceWhenRelevant": [
+        "full main-session answer and citation quality",
+        "full autonomous execution",
+        "memory extraction quality",
+        "session compaction and restart recovery lifecycle"
+      ],
+      "artifactHashes": {
+        "protocol.json": "c2f6796332350142d07627ee32fba57144bb5bed9c9575afb954b8116c52a432",
+        "preflight-v2/summary.json": "2164b322138ca3dd3a777f278fc2d9a896f4447309231537a9fa6e5ad969f9ed",
+        "quality-summary.json": "53e90ca2a9df2003d0b80d251df962338acaa3ca9833bb9be9c10571521ad201",
+        "fixed-final-source/summary.json": "bb6326518b429d00b5bf6888d24e21900c44bdc186823d68eec0001c1e90570b",
+        "natural-final-source/summary.json": "16d632d6307a34fc4f998e337807a79481d582644a31ddda05574ae95d15c500",
+        "model/summary.json": "45e4e11130dccd528aaa91a247d6fa257475070d6c2f4cc0d84a0fb940e0ad88",
+        "resources-final3/summary.json": "899cbb1888e3190e3475344505f8c81f17661c40c08a8f0f5e2bd41046d883b9",
+        "tail-final3/summary.json": "3e08a26a3a16faf80b229501b0de0e31fa607b93efaf6c33434fa695d17888ec",
+        "registered-final2/registered-tools.json": "59fb18746702aaab04c9372e20fbcd5037ae026a9ceecf554732ef4cf3b5f251",
+        "model-replay-final-source.json": "1190f045389fbbd0e5bfa41dc39a25e3d03e3e90cc3122e5b94af7d8787f8de3",
+        "candidate-check-final10.log": "2e21830d16f0d798ace7396cddd91ef584c42eae1a40e83b358d1ad5c51c2820",
+        "production.patch": "f1956c76dbfe31f41c49d09cbab86a6250fb9119b7c487560041a1d933ce9f75",
+        "release-decision.json": "edce470ebb68e13ac67538bba88ab5f70cbdf5ff864425b10506c7c84415e3be",
+        "application/application.json": "0b59619a2820ec82056366e4b6eb2038299e3637bd908d532de516b9c92391cd",
+        "application/desktop-load.json": "0a51e00aeba01c89fc92b0f797fc26655b72cc18129851c80c9b39c955896ed8",
+        "../../candidates/r027-partial-recall.patch": "f1956c76dbfe31f41c49d09cbab86a6250fb9119b7c487560041a1d933ce9f75"
+      },
       "control": {
-        "id": "R-025",
-        "variant": "task-message-preview-ranking",
-        "directory": "results/r-025-message-ranking",
-        "sourceSha256": "60a643817e2296dbf58a645c126c168bf84bbfcf3db0ea63cd8c1feb9803bd81",
-        "baseCommit": "778d851abc57bb8291c5e8f7ba39abf0b0597fd5",
-        "sourceState": "R-025 exact measured final source is applied in the desktop-linked checkout and maintained in Git. Reconstruct from baseCommit and production.patch in this result directory.",
+        "id": "R-026",
+        "variant": "unassigned-raw-relevance-and-excerpts",
+        "directory": "results/r-026-raw-relevance",
+        "sourceSha256": "09fab9bf2db2a782f2e9cd5bdf6e84bb049e93699884123ff672de6dbbb1885c",
+        "baseCommit": "a62c70bcdc6e42a488ac9977aad2fddffa591689",
+        "sourceState": "R-026 exact measured final production source is applied in the desktop-linked checkout and maintained in Git. Reconstruct from baseCommit and production.patch in this result directory.",
         "desktopStatus": "Desktop restarted and main conversation, background state and populated memory system verified on 2026-12-03.",
         "role": "Default source comparison for subsequent retrieval experiments",
-        "applicationDecision": "Applied by direct user authorization with the failed long-task resource gate retained.",
-        "resourceException": {
-          "lane": "long-task-discovery",
-          "messages": 2000,
-          "controlP95Ms": 13.457125000000019,
-          "candidateP95Ms": 14.902499999999975,
-          "ratio": 1.1074059280864192,
-          "limit": 1.1,
-          "status": "failed-measurement-retained; application explicitly authorized by user",
-          "authorization": "application/authorization.json",
-          "finalFullScale": "not remeasured; earlier scale results identify earlier candidate source"
-        },
+        "applicationDecision": "All registered affected-path quality and resource gates passed; applied without a resource exception.",
+        "resourceException": null,
         "control": {
-          "id": "R-024",
-          "variant": "direct-memory-query-weights",
-          "directory": "results/r-024-memory-query-weights",
-          "sourceSha256": "e1332bdf46dc2c01f49ce962dcc0c1211ef33296a8c58bcb1dae84066f3f2048",
-          "baseCommit": "b44c11e30fa33272c5716e32ac0f0d9315b76c70",
-          "basePatch": "../r-023-query-weights/production.patch",
-          "sourceState": "R-024 is applied in the linked plugin checkout. Reconstruct production from baseCommit, the R-023 basePatch, then production.patch in this result directory.",
-          "desktopStatus": "Desktop started on 2026-12-03 with the measured R-024 source; main conversation, background status and populated memory indexes verified.",
+          "id": "R-025",
+          "variant": "task-message-preview-ranking",
+          "directory": "results/r-025-message-ranking",
+          "sourceSha256": "60a643817e2296dbf58a645c126c168bf84bbfcf3db0ea63cd8c1feb9803bd81",
+          "baseCommit": "778d851abc57bb8291c5e8f7ba39abf0b0597fd5",
+          "sourceState": "R-025 exact measured final source is applied in the desktop-linked checkout and maintained in Git. Reconstruct from baseCommit and production.patch in this result directory.",
+          "desktopStatus": "Desktop restarted and main conversation, background state and populated memory system verified on 2026-12-03.",
           "role": "Default source comparison for subsequent retrieval experiments",
-          "applicationDecision": "Applied by explicit user authorization with the recorded resource protection failure retained.",
+          "applicationDecision": "Applied by direct user authorization with the failed long-task resource gate retained.",
           "resourceException": {
-            "name": "resources",
-            "size": 10000,
-            "lane": "discover",
-            "controlP95Ms": 51.321791000000076,
-            "candidateP95Ms": 57.06004200000007,
-            "ratio": 1.1118092507722497,
+            "lane": "long-task-discovery",
+            "messages": 2000,
+            "controlP95Ms": 13.457125000000019,
+            "candidateP95Ms": 14.902499999999975,
+            "ratio": 1.1074059280864192,
             "limit": 1.1,
             "status": "failed-measurement-retained; application explicitly authorized by user",
-            "sourcePathComparison": "unaffected-discovery-source.json"
+            "authorization": "application/authorization.json",
+            "finalFullScale": "not remeasured; earlier scale results identify earlier candidate source"
           },
           "control": {
-            "id": "R-023",
-            "variant": "caller-query-weights",
-            "directory": "results/r-023-query-weights",
-            "sourceSha256": "56d12d9c13254610db08bba62529e5dabfedd53cb2c685bbe1f289e7b0f1f4f2",
+            "id": "R-024",
+            "variant": "direct-memory-query-weights",
+            "directory": "results/r-024-memory-query-weights",
+            "sourceSha256": "e1332bdf46dc2c01f49ce962dcc0c1211ef33296a8c58bcb1dae84066f3f2048",
             "baseCommit": "b44c11e30fa33272c5716e32ac0f0d9315b76c70",
-            "sourceState": "R-023 caller query weights are applied in the linked plugin checkout; reconstruct measured production files from baseCommit and production.patch.",
-            "desktopStatus": "Desktop reopened on 2026-12-03 after the measured source was applied; main conversation, background status and populated memory indexes verified.",
+            "basePatch": "../r-023-query-weights/production.patch",
+            "sourceState": "R-024 is applied in the linked plugin checkout. Reconstruct production from baseCommit, the R-023 basePatch, then production.patch in this result directory.",
+            "desktopStatus": "Desktop started on 2026-12-03 with the measured R-024 source; main conversation, background status and populated memory indexes verified.",
             "role": "Default source comparison for subsequent retrieval experiments",
+            "applicationDecision": "Applied by explicit user authorization with the recorded resource protection failure retained.",
+            "resourceException": {
+              "name": "resources",
+              "size": 10000,
+              "lane": "discover",
+              "controlP95Ms": 51.321791000000076,
+              "candidateP95Ms": 57.06004200000007,
+              "ratio": 1.1118092507722497,
+              "limit": 1.1,
+              "status": "failed-measurement-retained; application explicitly authorized by user",
+              "sourcePathComparison": "unaffected-discovery-source.json"
+            },
             "control": {
-              "id": "R-022",
-              "directory": "results/r-022-history-relevance",
-              "sourceSha256": "167b920d88b77321b6c37b6930f1b5af1afbb8c4d534a7888a0f28b21e561b7b",
-              "baseCommit": "61bb73a20d6a7c86a3419c64e90b0cc5b1be7f8d",
-              "sourceState": "R-022 source is applied in the linked plugin checkout and maintained in Git; reconstruct the measured production files from baseCommit and production-final.patch.",
-              "desktopStatus": "Desktop restarted on 2026-12-02; main conversation, background status and populated memory indexes verified.",
+              "id": "R-023",
+              "variant": "caller-query-weights",
+              "directory": "results/r-023-query-weights",
+              "sourceSha256": "56d12d9c13254610db08bba62529e5dabfedd53cb2c685bbe1f289e7b0f1f4f2",
+              "baseCommit": "b44c11e30fa33272c5716e32ac0f0d9315b76c70",
+              "sourceState": "R-023 caller query weights are applied in the linked plugin checkout; reconstruct measured production files from baseCommit and production.patch.",
+              "desktopStatus": "Desktop reopened on 2026-12-03 after the measured source was applied; main conversation, background status and populated memory indexes verified.",
               "role": "Default source comparison for subsequent retrieval experiments",
               "control": {
-                "id": "R-021",
-                "directory": "results/r-021-memory-recall",
-                "sourceSha256": "b766459f2b3e82230614fa16fe65d1731cf6f1743613c11a11c8a6dbb89b17ac",
-                "baseCommit": "42c97b819de910cbfbc45c4a080343e32055421b",
-                "sourceState": "R-021 quarter-coverage admission applied in the linked plugin checkout. Reconstruct from baseCommit and quarter-coverage/production.patch.",
-                "desktopStatus": "Desktop restarted after quarter-coverage source update on 2026-12-02; main conversation, background status and populated memory data verified.",
+                "id": "R-022",
+                "directory": "results/r-022-history-relevance",
+                "sourceSha256": "167b920d88b77321b6c37b6930f1b5af1afbb8c4d534a7888a0f28b21e561b7b",
+                "baseCommit": "61bb73a20d6a7c86a3419c64e90b0cc5b1be7f8d",
+                "sourceState": "R-022 source is applied in the linked plugin checkout and maintained in Git; reconstruct the measured production files from baseCommit and production-final.patch.",
+                "desktopStatus": "Desktop restarted on 2026-12-02; main conversation, background status and populated memory indexes verified.",
                 "role": "Default source comparison for subsequent retrieval experiments",
                 "control": {
-                  "id": "R-020",
-                  "directory": "results/r-020-shared-history-search",
-                  "sourceSha256": "df378ae1f4212615a40bd02b672eb3a5233d54b2f5c3cf57e92cd6c1f5eb9385",
-                  "baseCommit": "59e8172f5386e2916a26882221bd9184d9b28629",
-                  "sourceState": "R-020 production source is applied in the linked plugin checkout.",
-                  "desktopStatus": "Desktop load and populated memory data verified on 2026-12-02.",
+                  "id": "R-021",
+                  "directory": "results/r-021-memory-recall",
+                  "sourceSha256": "b766459f2b3e82230614fa16fe65d1731cf6f1743613c11a11c8a6dbb89b17ac",
+                  "baseCommit": "42c97b819de910cbfbc45c4a080343e32055421b",
+                  "sourceState": "R-021 quarter-coverage admission applied in the linked plugin checkout. Reconstruct from baseCommit and quarter-coverage/production.patch.",
+                  "desktopStatus": "Desktop restarted after quarter-coverage source update on 2026-12-02; main conversation, background status and populated memory data verified.",
                   "role": "Default source comparison for subsequent retrieval experiments",
                   "control": {
-                    "id": "R-019",
-                    "directory": "results/r-019-execution-search",
-                    "sourceSha256": "53c3e339a718a020d56347c6af6a6d84fdd625fa9425e305fa044aa42ca6cd73",
-                    "sourceState": "R-019 production source is applied in the linked plugin worktree. The source SHA-256 identifies the evaluated production files.",
-                    "baseCommit": "7235da104f6e293834c2fb51cbcc130ef2154754",
-                    "desktopStatus": "Desktop load and populated data reads verified on 2026-12-02.",
+                    "id": "R-020",
+                    "directory": "results/r-020-shared-history-search",
+                    "sourceSha256": "df378ae1f4212615a40bd02b672eb3a5233d54b2f5c3cf57e92cd6c1f5eb9385",
+                    "baseCommit": "59e8172f5386e2916a26882221bd9184d9b28629",
+                    "sourceState": "R-020 production source is applied in the linked plugin checkout.",
+                    "desktopStatus": "Desktop load and populated memory data verified on 2026-12-02.",
+                    "role": "Default source comparison for subsequent retrieval experiments",
                     "control": {
-                      "id": "R-017",
-                      "directory": "results/r-017-mixed-script-tokenization",
-                      "sourceCommit": "7a9c42fd4eb8856ea213b4d236d66e422fb71437",
-                      "sourceSha256": "3b34dfe4dc9bc5a3d3be467d1bd5eb9e30f132680d38e3ed58791d19a0317d96",
-                      "sourceState": "R-017 production source changes are applied and committed in the linked plugin worktree.",
-                      "desktopStatus": "R-017 was verified in the desktop profile on 2026-12-01. The process started after the R-017 source commit, and the memory system and background status displayed populated data.",
+                      "id": "R-019",
+                      "directory": "results/r-019-execution-search",
+                      "sourceSha256": "53c3e339a718a020d56347c6af6a6d84fdd625fa9425e305fa044aa42ca6cd73",
+                      "sourceState": "R-019 production source is applied in the linked plugin worktree. The source SHA-256 identifies the evaluated production files.",
+                      "baseCommit": "7235da104f6e293834c2fb51cbcc130ef2154754",
+                      "desktopStatus": "Desktop load and populated data reads verified on 2026-12-02.",
                       "control": {
-                        "id": "R-016",
-                        "directory": "results/r-016-evidence-context",
-                        "sourceCommit": "236d137ff9731a0eccce34fffb851365e332f048",
-                        "sourceSha256": "b0f2811854382d32468c7a01ecc4d1f64a5b907d200df254d051764ad184fdc3"
+                        "id": "R-017",
+                        "directory": "results/r-017-mixed-script-tokenization",
+                        "sourceCommit": "7a9c42fd4eb8856ea213b4d236d66e422fb71437",
+                        "sourceSha256": "3b34dfe4dc9bc5a3d3be467d1bd5eb9e30f132680d38e3ed58791d19a0317d96",
+                        "sourceState": "R-017 production source changes are applied and committed in the linked plugin worktree.",
+                        "desktopStatus": "R-017 was verified in the desktop profile on 2026-12-01. The process started after the R-017 source commit, and the memory system and background status displayed populated data.",
+                        "control": {
+                          "id": "R-016",
+                          "directory": "results/r-016-evidence-context",
+                          "sourceCommit": "236d137ff9731a0eccce34fffb851365e332f048",
+                          "sourceSha256": "b0f2811854382d32468c7a01ecc4d1f64a5b907d200df254d051764ad184fdc3"
+                        },
+                        "measurements": {
+                          "mixedScriptRetrieval": {
+                            "pairedReplay": "final-paired-replay.json",
+                            "fixedSuiteComparison": "final-suite-comparison.json",
+                            "scaleSummary": "performance-candidate-optimized/summary.json",
+                            "modelDiagnostic": "model-candidate-final/model-comparison.json",
+                            "appliedCheck": "applied-check.log",
+                            "excludedAttempts": "attempts.json",
+                            "desktopLoad": "desktop-load.json"
+                          },
+                          "sourceChanges": [
+                            "lib/fts.js",
+                            "test/fts-mixed-script.test.js"
+                          ]
+                        },
+                        "artifactHashes": {
+                          "final-paired-replay.json": "7ef9755ff1efeba6e90b7bd34d72fdf7afd1724a1821cf9c2531c5d150f9283d",
+                          "final-suite-comparison.json": "46554693755422e685533eb0bc9ba5a1e007cfb86635b55bcdaf946271ade440",
+                          "performance-candidate-optimized/summary.json": "ad34de4cf97fe18f03f2a6210e8715ecadfd7512cea49497179e6ce01c558a05",
+                          "model-candidate-final/model-comparison.json": "d51106dc27fe26ba55bb000ad0210bbdb9af55066d83d4c87821005027553769",
+                          "applied-check.log": "0238121553f673d0ce4c649ede0c226264c78b420c69905add894d419b31b62a",
+                          "attempts.json": "e5410c6b13ec0891db0c8e7b540c4c94601ac25f37aa6129bdd0749358252152",
+                          "desktop-load.json": "1ccd3076158175940da2cf20929d398136fec1c43d80c98f8a1d631eed0ae07d"
+                        },
+                        "retestOnCurrentSourceWhenRelevant": [
+                          "model answer and citation quality",
+                          "full autonomous execution",
+                          "lifecycle",
+                          "general large-data and startup performance"
+                        ]
                       },
                       "measurements": {
-                        "mixedScriptRetrieval": {
-                          "pairedReplay": "final-paired-replay.json",
-                          "fixedSuiteComparison": "final-suite-comparison.json",
-                          "scaleSummary": "performance-candidate-optimized/summary.json",
-                          "modelDiagnostic": "model-candidate-final/model-comparison.json",
+                        "executionDiscovery": {
+                          "pairedReplay": "final/paired-summary.json",
+                          "sampleManifest": "final/paired-manifest.json",
+                          "fixedSuiteComparison": "final/fixed-suite-comparison.json",
+                          "scaleSummary": "final/scale-summary.json",
+                          "registeredTools": "final/registered-tools.json",
+                          "nativeRoutePreview": "final/native-smoke.log",
+                          "nativeExit": "final/native-smoke-exit.json",
                           "appliedCheck": "applied-check.log",
-                          "excludedAttempts": "attempts.json",
                           "desktopLoad": "desktop-load.json"
                         },
                         "sourceChanges": [
+                          "index.js",
+                          "lib/assistant-context.js",
+                          "lib/execution-discovery.js",
+                          "lib/execution-flow.js",
                           "lib/fts.js",
-                          "test/fts-mixed-script.test.js"
+                          "lib/service.js",
+                          "lib/session-history.js"
                         ]
                       },
                       "artifactHashes": {
-                        "final-paired-replay.json": "7ef9755ff1efeba6e90b7bd34d72fdf7afd1724a1821cf9c2531c5d150f9283d",
-                        "final-suite-comparison.json": "46554693755422e685533eb0bc9ba5a1e007cfb86635b55bcdaf946271ade440",
-                        "performance-candidate-optimized/summary.json": "ad34de4cf97fe18f03f2a6210e8715ecadfd7512cea49497179e6ce01c558a05",
-                        "model-candidate-final/model-comparison.json": "d51106dc27fe26ba55bb000ad0210bbdb9af55066d83d4c87821005027553769",
-                        "applied-check.log": "0238121553f673d0ce4c649ede0c226264c78b420c69905add894d419b31b62a",
-                        "attempts.json": "e5410c6b13ec0891db0c8e7b540c4c94601ac25f37aa6129bdd0749358252152",
-                        "desktop-load.json": "1ccd3076158175940da2cf20929d398136fec1c43d80c98f8a1d631eed0ae07d"
+                        "final/paired-summary.json": "24a6a484acc33cb4844c3a07db75e5d73d54124020477bb64f7441410a9dcd3f",
+                        "final/paired-manifest.json": "98d1be5ef72bda1e245804a8980ea83b5e25ec4c3fb8e8dfa09978e10168af85",
+                        "final/fixed-suite-comparison.json": "db61a7c06e97b7af1be839c80d40f1a69bf8eee96d0ed13ace130b81f85c513a",
+                        "final/scale-summary.json": "4f62d638bcd08bcb52a7a7a9526665e07d4f74a356f09db94af1df6d739c6118",
+                        "final/registered-tools.json": "c449b910137cf9176e734342dd2123c92f3db8fc26601e5a6a9bba566e251998",
+                        "final/native-smoke.log": "df4cfcfb05a322fa4d7a567bd7d52c820cf97399a66119b335a5fe3e8cd3b2f6",
+                        "final/native-smoke-exit.json": "89194783a9fae0f6e7e134229cda1f4af9096ce7221d3eb6f43373e9899186c8",
+                        "applied-check.log": "10a5c982e50d1ea307c9bae3826b53532d9af0602f47b385b552661b99b3cbe1",
+                        "desktop-load.json": "b2bd7a1c075e549f5ecf73489dd90870002bece583556f31d5ef241cdc4cff0a"
                       },
                       "retestOnCurrentSourceWhenRelevant": [
                         "model answer and citation quality",
@@ -291,37 +410,30 @@
                       ]
                     },
                     "measurements": {
-                      "executionDiscovery": {
-                        "pairedReplay": "final/paired-summary.json",
-                        "sampleManifest": "final/paired-manifest.json",
-                        "fixedSuiteComparison": "final/fixed-suite-comparison.json",
-                        "scaleSummary": "final/scale-summary.json",
-                        "registeredTools": "final/registered-tools.json",
-                        "nativeRoutePreview": "final/native-smoke.log",
-                        "nativeExit": "final/native-smoke-exit.json",
+                      "sharedHistoryAndMemorySearch": {
+                        "historyStage": "history-summary.json",
+                        "memoryRankingStage": "ranking-summary.json",
+                        "combined": "verified-summary.json",
+                        "sampleManifest": "verified-manifest.json",
+                        "fixedSuiteComparison": "fixed-comparison-verified.json",
+                        "fixedSuiteManifest": "fixed-verified/manifest.json",
+                        "scaleSummary": "scale-streaming/scale-summary.json",
+                        "registeredTools": "registered-verified/registered-tools.json",
                         "appliedCheck": "applied-check.log",
                         "desktopLoad": "desktop-load.json"
-                      },
-                      "sourceChanges": [
-                        "index.js",
-                        "lib/assistant-context.js",
-                        "lib/execution-discovery.js",
-                        "lib/execution-flow.js",
-                        "lib/fts.js",
-                        "lib/service.js",
-                        "lib/session-history.js"
-                      ]
+                      }
                     },
                     "artifactHashes": {
-                      "final/paired-summary.json": "24a6a484acc33cb4844c3a07db75e5d73d54124020477bb64f7441410a9dcd3f",
-                      "final/paired-manifest.json": "98d1be5ef72bda1e245804a8980ea83b5e25ec4c3fb8e8dfa09978e10168af85",
-                      "final/fixed-suite-comparison.json": "db61a7c06e97b7af1be839c80d40f1a69bf8eee96d0ed13ace130b81f85c513a",
-                      "final/scale-summary.json": "4f62d638bcd08bcb52a7a7a9526665e07d4f74a356f09db94af1df6d739c6118",
-                      "final/registered-tools.json": "c449b910137cf9176e734342dd2123c92f3db8fc26601e5a6a9bba566e251998",
-                      "final/native-smoke.log": "df4cfcfb05a322fa4d7a567bd7d52c820cf97399a66119b335a5fe3e8cd3b2f6",
-                      "final/native-smoke-exit.json": "89194783a9fae0f6e7e134229cda1f4af9096ce7221d3eb6f43373e9899186c8",
-                      "applied-check.log": "10a5c982e50d1ea307c9bae3826b53532d9af0602f47b385b552661b99b3cbe1",
-                      "desktop-load.json": "b2bd7a1c075e549f5ecf73489dd90870002bece583556f31d5ef241cdc4cff0a"
+                      "history-summary.json": "75b1ae2ffecbe155292528a6ae4c6f95b8780e47a5ccb1efa8b527bde5067af4",
+                      "ranking-summary.json": "e11874d9ca2afde24cb3cf474f03f4ec9da2838ca596e8635527072c287fb31c",
+                      "verified-summary.json": "1fcb0a2e0812478a26970b82df7431b99252a1dd404fe352ff61837ab5f8ad94",
+                      "verified-manifest.json": "54a54818e885a52d9d23debd6a97b133918caf237ef98ad9642543de9dbeae6a",
+                      "fixed-comparison-verified.json": "9b78299890c31f3631aa4add67aac507caef260cddf0d624f66cb98d949fd241",
+                      "fixed-verified/manifest.json": "4071ac79864988beee60f5678870caf7d24d665466547c25762fed11691d1cf4",
+                      "scale-streaming/scale-summary.json": "12686a2d3ed1e32fb670644a9f09824f397bc5327b59bd2d0bbd44bb3b924403",
+                      "registered-verified/registered-tools.json": "6fdc1dcc2c39724593d7e77c45c36b27a2bc0cf829ad8276a4459a5b2fc2ea6f",
+                      "applied-check.log": "6a9b15cfa5149e7baa2cde51a29d294494d6867a2c24c7b82cbb7cdcdb95eba0",
+                      "desktop-load.json": "ced68706bf1d978d1b8ef897d3a46def31b5b776a485bc6710ecc019d314731d"
                     },
                     "retestOnCurrentSourceWhenRelevant": [
                       "model answer and citation quality",
@@ -331,130 +443,162 @@
                     ]
                   },
                   "measurements": {
-                    "sharedHistoryAndMemorySearch": {
-                      "historyStage": "history-summary.json",
-                      "memoryRankingStage": "ranking-summary.json",
-                      "combined": "verified-summary.json",
-                      "sampleManifest": "verified-manifest.json",
-                      "fixedSuiteComparison": "fixed-comparison-verified.json",
-                      "fixedSuiteManifest": "fixed-verified/manifest.json",
-                      "scaleSummary": "scale-streaming/scale-summary.json",
-                      "registeredTools": "registered-verified/registered-tools.json",
-                      "appliedCheck": "applied-check.log",
-                      "desktopLoad": "desktop-load.json"
+                    "quarterCoverageApplication": {
+                      "application": "quarter-coverage/application.json",
+                      "sourceManifest": "quarter-coverage/source.json",
+                      "sourceDiff": "quarter-coverage/production.patch",
+                      "behaviorChecks": "quarter-coverage/check-final.log",
+                      "desktopLoad": "quarter-coverage/desktop-load.json",
+                      "benefitAndPerformanceRetested": false
                     }
                   },
                   "artifactHashes": {
-                    "history-summary.json": "75b1ae2ffecbe155292528a6ae4c6f95b8780e47a5ccb1efa8b527bde5067af4",
-                    "ranking-summary.json": "e11874d9ca2afde24cb3cf474f03f4ec9da2838ca596e8635527072c287fb31c",
-                    "verified-summary.json": "1fcb0a2e0812478a26970b82df7431b99252a1dd404fe352ff61837ab5f8ad94",
-                    "verified-manifest.json": "54a54818e885a52d9d23debd6a97b133918caf237ef98ad9642543de9dbeae6a",
-                    "fixed-comparison-verified.json": "9b78299890c31f3631aa4add67aac507caef260cddf0d624f66cb98d949fd241",
-                    "fixed-verified/manifest.json": "4071ac79864988beee60f5678870caf7d24d665466547c25762fed11691d1cf4",
-                    "scale-streaming/scale-summary.json": "12686a2d3ed1e32fb670644a9f09824f397bc5327b59bd2d0bbd44bb3b924403",
-                    "registered-verified/registered-tools.json": "6fdc1dcc2c39724593d7e77c45c36b27a2bc0cf829ad8276a4459a5b2fc2ea6f",
-                    "applied-check.log": "6a9b15cfa5149e7baa2cde51a29d294494d6867a2c24c7b82cbb7cdcdb95eba0",
-                    "desktop-load.json": "ced68706bf1d978d1b8ef897d3a46def31b5b776a485bc6710ecc019d314731d"
+                    "quarter-coverage/application.json": "f9d38bb03daae5725e461cd5791ade33ade990aaf10073cebd591cd684c054d6",
+                    "quarter-coverage/source.json": "d948373ecfc9b4d167bf55f5af2f6e594653d8b2c7c280afac3f162b8d3d71b1",
+                    "quarter-coverage/production.patch": "ac8040990a950cd815c38353e19bf5ff3a71f758ead25410507679e817dd5690",
+                    "quarter-coverage/check-final.log": "c391d36c3dfb5885a22fe85bb42b011826a778caf0770addf2b0ea5b6fa70dd3",
+                    "quarter-coverage/desktop-load.json": "29d0940a47709afac099f1ee4468cd7eee502c6d38dbaadd8f1c2ad9073241cc"
                   },
                   "retestOnCurrentSourceWhenRelevant": [
                     "model answer and citation quality",
                     "full autonomous execution",
                     "lifecycle",
                     "general large-data and startup performance"
-                  ]
+                  ],
+                  "sourceVariant": "quarter-coverage",
+                  "previousMeasuredVersion": {
+                    "sourceSha256": "5aee05b0ceb21dd154c1b791f1f5dd6d54a879fdb569451226cd3e5c689fe97d",
+                    "directory": "results/r-021-memory-recall",
+                    "measurements": {
+                      "memoryRecall": {
+                        "summary": "summary.json",
+                        "stages": "stages-summary.json",
+                        "fixedSuite": "fixed-final/summary.json",
+                        "scale": "scale-lazy/scale-summary.json",
+                        "registeredTools": "registered-applied/registered-tools.json",
+                        "threadEquivalence": "thread-equivalence.json",
+                        "appliedCheck": "applied-check.log",
+                        "desktopLoad": "desktop-load.json"
+                      }
+                    },
+                    "artifactHashes": {
+                      "summary.json": "63f4fd333bde654178d47df2327db0f09151144ec5752e40fa2df7af0eae21d9",
+                      "release-manifest.json": "c3bf0e1e66d4ce96e9c7dbf1220291b3d864c4eeffc2c5b4ff8ec23a2a73c0b0",
+                      "production.patch": "bcd781e6c23029cf1e3e2a97bd99c31ee12bc72a9376dbde1ff2b8f1dde5a30e",
+                      "fixed-final/manifest.json": "348b3f2fcd7d6ade4c7721d63f7b39883581d77c74f3f1ec3f389b6814f91e8e",
+                      "fixed-final-comparison.json": "b3de32f845189617dd02e2b0f5422135d0cd949425c651459e205a2e5ac665a1",
+                      "scale-lazy/scale-summary.json": "32d2cbc49074a1d3d1ec8b94aa866afec3f29e0cbe22c5f6c987ce3888a9e6b9",
+                      "thread-equivalence.json": "e3388f9c447d102c59c4b0136fd3d2a27deb26a11448b99eedc00e91fcaa6206",
+                      "registered-applied/registered-tools.json": "c19f461be2625a9df9f4597eee38a4226cde5274e6ac2db08bffe31e4f60b56c",
+                      "applied-check.log": "2244fe0ad1caa98605e51bc1bd02a0975a4c8967492438df7b803e185dbaab19",
+                      "desktop-load.json": "f652a8868ca4de8340f890a6f5e34a3227334ef7857b3d9fdca4dfa528f7a6bb",
+                      "confirmation-final-summary.json": "9fa7d6891969f2bdefd87e3a1dddbbd977f0e076476959ca19bab075ea2a2e2f"
+                    },
+                    "scope": "Initial R-021 with two-full-word admission; measurements are retained for that source only."
+                  },
+                  "measurementScope": "Current source and behavior checks identify the user-approved quarter-coverage variant. Earlier R-021 retrieval, model-independent ranking and performance measurements belong to previousMeasuredVersion; no benefit or performance retest was requested for this threshold change."
                 },
                 "measurements": {
-                  "quarterCoverageApplication": {
-                    "application": "quarter-coverage/application.json",
-                    "sourceManifest": "quarter-coverage/source.json",
-                    "sourceDiff": "quarter-coverage/production.patch",
-                    "behaviorChecks": "quarter-coverage/check-final.log",
-                    "desktopLoad": "quarter-coverage/desktop-load.json",
-                    "benefitAndPerformanceRetested": false
+                  "historyRelevance": {
+                    "summary": "summary.json",
+                    "pairedStages": "comparison.json",
+                    "cumulative": "cumulative.json",
+                    "fixedSuite": "fixed-release/summary.json",
+                    "naturalQueries": "natural/summary.json",
+                    "performance": "scale-release/summary.json",
+                    "model": "model-release/metrics.json",
+                    "registeredTools": "registered-final/registered-tools.json",
+                    "threadEquivalence": "thread-final.json",
+                    "behaviorChecks": "check-final.log",
+                    "desktopLoad": "desktop-load.json"
                   }
                 },
                 "artifactHashes": {
-                  "quarter-coverage/application.json": "f9d38bb03daae5725e461cd5791ade33ade990aaf10073cebd591cd684c054d6",
-                  "quarter-coverage/source.json": "d948373ecfc9b4d167bf55f5af2f6e594653d8b2c7c280afac3f162b8d3d71b1",
-                  "quarter-coverage/production.patch": "ac8040990a950cd815c38353e19bf5ff3a71f758ead25410507679e817dd5690",
-                  "quarter-coverage/check-final.log": "c391d36c3dfb5885a22fe85bb42b011826a778caf0770addf2b0ea5b6fa70dd3",
-                  "quarter-coverage/desktop-load.json": "29d0940a47709afac099f1ee4468cd7eee502c6d38dbaadd8f1c2ad9073241cc"
+                  "summary.json": "a75e0e7e67620f7ecaae4b487f146ae93d7108e5734048b1d9e2f53f0dea82b6",
+                  "comparison.json": "108f60bc1851cd3d8cab7063df76f1b5b6752644743b4e6f223fb54264ab7cab",
+                  "cumulative.json": "237aac885c9277af9f1e73ad88efcc56feedcf5d3fec373e50dbb277efef3a8f",
+                  "source-final.json": "fb29fea5755a1fcd79f67d4e752845316d84d45cad81c886775785cb2efd1f03",
+                  "production-final.patch": "966a9b746926fb4450e52870519f95e410a1bf8ab80bd2c04da84de478b7c5c4",
+                  "fixed-release/manifest.json": "df899b8482550d4820be930fff716fdffaab4f6af3fad477a5f9d1247212cf74",
+                  "fixed-release/summary.json": "6bf78a177c1e4171bd8941bab4a1e477f2f8f34df62c611a5363d702b441f71d",
+                  "natural/manifest.json": "aa839cda6cceecf019a27069ca3dfe143d86fe27ed48cce60d9793bdf5355cb6",
+                  "natural/summary.json": "16d632d6307a34fc4f998e337807a79481d582644a31ddda05574ae95d15c500",
+                  "scale-release/manifest.json": "270e33e1cb0c832caab36a4db6b8f59bf533840b635e647c8945d35568628615",
+                  "scale-release/summary.json": "27abf3a7a4470cb8b04e769190113b093ffc2b091a1b1a5536c94be4bd2ef3e1",
+                  "model-release/manifest.json": "a67f1e415277d2315f72db0de89c4c6cebb0744110b640face372ada9c6ceadf",
+                  "model-release/metrics.json": "4cfd38fe552409847e8a9641d5aaaa456f12c365f6512b3fcaff773c937ea4b5",
+                  "model-release/native-records.json": "0705e96948fca5a0caf0eb77d9b7dcb10f6a8936015da8e4ae168eb3cb5467ca",
+                  "registered-final/registered-tools.json": "67db75a3b7e69530ec80114166c3b76ab9d9483094045744125a35e564a05597",
+                  "thread-final.json": "104960e26c59a889d03e9b31bff94e5f218c5925c17540dfb8b6e685c14d0949",
+                  "check-final.log": "3537c09e973e7b7337691100d0ac22732c06d70714caf9e63689f4beb6078353",
+                  "desktop-load.json": "df11d1f65be03f89239fbdfd93c949d9ab507eb674c9798736bfbe68545faf5d"
                 },
+                "measurementScope": "Final model, natural-query, thread, registered-tool and behavior checks use the current source. Fixed corpus and performance use 28cb837eb49aedd538469523c2f54f4f7044578e7885398bcf201d5a72d1bc8a; subsequent changes only handle null association output and unknown compatibility, outside those measured query paths. All measurements retain their actual source hashes. Full main-session QA, autonomy and lifecycle were not remeasured; retest when affected.",
                 "retestOnCurrentSourceWhenRelevant": [
-                  "model answer and citation quality",
+                  "full main-session answer and citation quality",
                   "full autonomous execution",
                   "lifecycle",
-                  "general large-data and startup performance"
-                ],
-                "sourceVariant": "quarter-coverage",
-                "previousMeasuredVersion": {
-                  "sourceSha256": "5aee05b0ceb21dd154c1b791f1f5dd6d54a879fdb569451226cd3e5c689fe97d",
-                  "directory": "results/r-021-memory-recall",
-                  "measurements": {
-                    "memoryRecall": {
-                      "summary": "summary.json",
-                      "stages": "stages-summary.json",
-                      "fixedSuite": "fixed-final/summary.json",
-                      "scale": "scale-lazy/scale-summary.json",
-                      "registeredTools": "registered-applied/registered-tools.json",
-                      "threadEquivalence": "thread-equivalence.json",
-                      "appliedCheck": "applied-check.log",
-                      "desktopLoad": "desktop-load.json"
-                    }
-                  },
-                  "artifactHashes": {
-                    "summary.json": "63f4fd333bde654178d47df2327db0f09151144ec5752e40fa2df7af0eae21d9",
-                    "release-manifest.json": "c3bf0e1e66d4ce96e9c7dbf1220291b3d864c4eeffc2c5b4ff8ec23a2a73c0b0",
-                    "production.patch": "bcd781e6c23029cf1e3e2a97bd99c31ee12bc72a9376dbde1ff2b8f1dde5a30e",
-                    "fixed-final/manifest.json": "348b3f2fcd7d6ade4c7721d63f7b39883581d77c74f3f1ec3f389b6814f91e8e",
-                    "fixed-final-comparison.json": "b3de32f845189617dd02e2b0f5422135d0cd949425c651459e205a2e5ac665a1",
-                    "scale-lazy/scale-summary.json": "32d2cbc49074a1d3d1ec8b94aa866afec3f29e0cbe22c5f6c987ce3888a9e6b9",
-                    "thread-equivalence.json": "e3388f9c447d102c59c4b0136fd3d2a27deb26a11448b99eedc00e91fcaa6206",
-                    "registered-applied/registered-tools.json": "c19f461be2625a9df9f4597eee38a4226cde5274e6ac2db08bffe31e4f60b56c",
-                    "applied-check.log": "2244fe0ad1caa98605e51bc1bd02a0975a4c8967492438df7b803e185dbaab19",
-                    "desktop-load.json": "f652a8868ca4de8340f890a6f5e34a3227334ef7857b3d9fdca4dfa528f7a6bb",
-                    "confirmation-final-summary.json": "9fa7d6891969f2bdefd87e3a1dddbbd977f0e076476959ca19bab075ea2a2e2f"
-                  },
-                  "scope": "Initial R-021 with two-full-word admission; measurements are retained for that source only."
-                },
-                "measurementScope": "Current source and behavior checks identify the user-approved quarter-coverage variant. Earlier R-021 retrieval, model-independent ranking and performance measurements belong to previousMeasuredVersion; no benefit or performance retest was requested for this threshold change."
+                  "general startup performance"
+                ]
               },
               "measurements": {
-                "historyRelevance": {
+                "queryWeights": {
                   "summary": "summary.json",
-                  "pairedStages": "comparison.json",
-                  "cumulative": "cumulative.json",
-                  "fixedSuite": "fixed-release/summary.json",
+                  "releaseDecision": "release-decision.json",
+                  "fixedSuite": "fixed-comparison.json",
                   "naturalQueries": "natural/summary.json",
-                  "performance": "scale-release/summary.json",
-                  "model": "model-release/metrics.json",
-                  "registeredTools": "registered-final/registered-tools.json",
-                  "threadEquivalence": "thread-final.json",
-                  "behaviorChecks": "check-final.log",
+                  "manualRankingExplore": "explore/comparison.json",
+                  "manualRankingConfirmation": "confirm/comparison.json",
+                  "modelGeneratedWeights": "model-weights/rescored.jsonl",
+                  "modelRegression": "model-regression/model.jsonl",
+                  "modelMetrics": "model-metrics.json",
+                  "performance": "scale/summary.json",
+                  "longTask": "long-task/long-task.json",
+                  "threadEquivalence": "thread.json",
+                  "registeredTools": "registered/registered-tools.json",
+                  "focusedChecks": "focused-final.log",
+                  "behaviorChecks": "plugin-check-final.log",
                   "desktopLoad": "desktop-load.json"
-                }
+                },
+                "sourceChanges": [
+                  "index.js",
+                  "lib/execution-discovery.js",
+                  "lib/fts.js",
+                  "lib/history-search-info.js",
+                  "lib/memory-system.js",
+                  "lib/service.js",
+                  "lib/session-history.js"
+                ]
               },
               "artifactHashes": {
-                "summary.json": "a75e0e7e67620f7ecaae4b487f146ae93d7108e5734048b1d9e2f53f0dea82b6",
-                "comparison.json": "108f60bc1851cd3d8cab7063df76f1b5b6752644743b4e6f223fb54264ab7cab",
-                "cumulative.json": "237aac885c9277af9f1e73ad88efcc56feedcf5d3fec373e50dbb277efef3a8f",
-                "source-final.json": "fb29fea5755a1fcd79f67d4e752845316d84d45cad81c886775785cb2efd1f03",
-                "production-final.patch": "966a9b746926fb4450e52870519f95e410a1bf8ab80bd2c04da84de478b7c5c4",
-                "fixed-release/manifest.json": "df899b8482550d4820be930fff716fdffaab4f6af3fad477a5f9d1247212cf74",
-                "fixed-release/summary.json": "6bf78a177c1e4171bd8941bab4a1e477f2f8f34df62c611a5363d702b441f71d",
-                "natural/manifest.json": "aa839cda6cceecf019a27069ca3dfe143d86fe27ed48cce60d9793bdf5355cb6",
+                "summary.json": "8b5cc2de05408f74909185a683c679a88635d107e559917413778ed9d1e44f08",
+                "release-decision.json": "416a1a17669b7b83e40590ac85d85b2386f92bd668ad6c5d2c53310410cb2b84",
+                "protocol.json": "1315575b840b22ea8a4bc40e2461084e15d9e7e7fac25e7f3efd279b30a05804",
+                "source-final.json": "31a882bd334a0a28836a6812ad496dc82f8b8a6f024ad6c900813a21da387049",
+                "production.patch": "d1ec72799a9e0ae1938fe9135ad4bca46ab504b737448fc70c54ea5fef25474a",
+                "fixed-comparison.json": "08895f4daf8f889bc9995be571c997e6b44696a2a6ef1128d8ca0b61f8ce3f04",
+                "natural/manifest.json": "589cc6308db99b53c6e1cd17de795892c07df4ecdffa29094ad1068fc435709e",
                 "natural/summary.json": "16d632d6307a34fc4f998e337807a79481d582644a31ddda05574ae95d15c500",
-                "scale-release/manifest.json": "270e33e1cb0c832caab36a4db6b8f59bf533840b635e647c8945d35568628615",
-                "scale-release/summary.json": "27abf3a7a4470cb8b04e769190113b093ffc2b091a1b1a5536c94be4bd2ef3e1",
-                "model-release/manifest.json": "a67f1e415277d2315f72db0de89c4c6cebb0744110b640face372ada9c6ceadf",
-                "model-release/metrics.json": "4cfd38fe552409847e8a9641d5aaaa456f12c365f6512b3fcaff773c937ea4b5",
-                "model-release/native-records.json": "0705e96948fca5a0caf0eb77d9b7dcb10f6a8936015da8e4ae168eb3cb5467ca",
-                "registered-final/registered-tools.json": "67db75a3b7e69530ec80114166c3b76ab9d9483094045744125a35e564a05597",
-                "thread-final.json": "104960e26c59a889d03e9b31bff94e5f218c5925c17540dfb8b6e685c14d0949",
-                "check-final.log": "3537c09e973e7b7337691100d0ac22732c06d70714caf9e63689f4beb6078353",
-                "desktop-load.json": "df11d1f65be03f89239fbdfd93c949d9ab507eb674c9798736bfbe68545faf5d"
+                "explore/comparison.json": "13c1530e0098912ed057bab0da0be831fa44dfe8e4e3778de3be49564a6f4719",
+                "confirm/comparison.json": "13c1530e0098912ed057bab0da0be831fa44dfe8e4e3778de3be49564a6f4719",
+                "scale/manifest.json": "4eb0a99bda45868a891b0bc182a20d4b53c0ad9a67bfa46ec42894a40f782f57",
+                "scale/summary.json": "95545db1cded11d534ad0a23bd6780b6f44b7c4f0e1b433ce9268d1f663303ef",
+                "long-task-protocol.json": "44be0b9b7926e664fb7e2e3d774cd6f9ccea1454a99e0d14e8dad197b72bc4e1",
+                "long-task/long-task.json": "311b7419126820da3883467c730a11f1aa0ac789528842363918f087d0bb1089",
+                "model-metrics.json": "5905398ab5a44e981130936d247e86f9dc80a47a2729270682840d8b8bb13a34",
+                "model-weights/manifest.json": "ab54ca29e7e5946288ada680be8cd592c9fc108fdc9c9f6a71b9f1fd7e2cac47",
+                "model-weights/rescored.jsonl": "2db5d5b352e74262d06f72b8c378d7ed1951fd8559e460f7f303642e79c106be",
+                "model-regression/manifest.json": "16c3a801d6d722a2ce1aec9ad0b3cc28fb0dd90078be663cd58e2a7ef7bd4f02",
+                "model-regression/model.jsonl": "9e6aca0bd7a6bcd206b3a159d9ceca74658deae0478fddec309ab4ccd84372cf",
+                "model-weights/harness-corrections.json": "0fa9bbadd1120cd6851b55b05df42df16abe070dab17e4bc38fcb3e39f9cdbcc",
+                "thread.json": "7abb2a3a3333a39f7646047398bff7a65e11306bcc9ffb1f3228b635b31d1ec3",
+                "registered/registered-tools.json": "c30e53d8100679a1eb0b90029d62687c2bf7871df36ff70c320aab0c4fb20e2d",
+                "focused-final.log": "cb026beed9c1720ade9d84ab6b2305486c3b3bf89265eac00a8bcc7e4d9fd0bc",
+                "plugin-check-final.log": "c7b3bdfbeaba9003bd040021ac9b64688e99bd249635434d023b296ea840b589",
+                "resource-environment-note.json": "d948771780cc60822a2b2746cc4475b21ef2be9372b09bcd338acb9a77ea1fc1",
+                "desktop-load.json": "5d0a973c39cc45b90889b09b43d84de7685b44b7f506356bb91cba620dc9daf7"
               },
-              "measurementScope": "Final model, natural-query, thread, registered-tool and behavior checks use the current source. Fixed corpus and performance use 28cb837eb49aedd538469523c2f54f4f7044578e7885398bcf201d5a72d1bc8a; subsequent changes only handle null association output and unknown compatibility, outside those measured query paths. All measurements retain their actual source hashes. Full main-session QA, autonomy and lifecycle were not remeasured; retest when affected.",
+              "measurementScope": "All R-023 ranking, no-weight fixed/natural-query checks, actual model-authored weighted requests, association/source-reading probes, resource, thread, registered-tool and behavior measurements use the identified source. Manual-weight synthetic ranking and model judgment are reported separately. Full main-session QA, autonomous dispatch and lifecycle were not remeasured. Shared desktop resource runs retain a brief overlap with the check command, recorded in resource-environment-note.json.",
               "retestOnCurrentSourceWhenRelevant": [
                 "full main-session answer and citation quality",
                 "full autonomous execution",
@@ -463,63 +607,65 @@
               ]
             },
             "measurements": {
-              "queryWeights": {
+              "directMemoryQueryWeights": {
                 "summary": "summary.json",
-                "releaseDecision": "release-decision.json",
+                "application": "application/application.json",
+                "decision": "release-decision.json",
+                "originalDecision": "initial-release-decision.json",
+                "explore": "explore/summary.json",
+                "confirmation": "confirm/summary.json",
+                "model": "model-metrics.json",
                 "fixedSuite": "fixed-comparison.json",
                 "naturalQueries": "natural/summary.json",
-                "manualRankingExplore": "explore/comparison.json",
-                "manualRankingConfirmation": "confirm/comparison.json",
-                "modelGeneratedWeights": "model-weights/rescored.jsonl",
-                "modelRegression": "model-regression/model.jsonl",
-                "modelMetrics": "model-metrics.json",
-                "performance": "scale/summary.json",
-                "longTask": "long-task/long-task.json",
+                "fullResponses": "compatibility.json",
+                "performance": "scale-complete/summary.json",
                 "threadEquivalence": "thread.json",
-                "registeredTools": "registered/registered-tools.json",
-                "focusedChecks": "focused-final.log",
-                "behaviorChecks": "plugin-check-final.log",
-                "desktopLoad": "desktop-load.json"
+                "behaviorChecks": "application/check.log",
+                "registeredTools": "application/registered/registered-tools.json",
+                "desktopLoad": "application/desktop-load.json"
               },
               "sourceChanges": [
                 "index.js",
-                "lib/execution-discovery.js",
-                "lib/fts.js",
-                "lib/history-search-info.js",
+                "lib/memory-recall.js",
                 "lib/memory-system.js",
-                "lib/service.js",
-                "lib/session-history.js"
+                "lib/service.js"
               ]
             },
             "artifactHashes": {
-              "summary.json": "8b5cc2de05408f74909185a683c679a88635d107e559917413778ed9d1e44f08",
-              "release-decision.json": "416a1a17669b7b83e40590ac85d85b2386f92bd668ad6c5d2c53310410cb2b84",
-              "protocol.json": "1315575b840b22ea8a4bc40e2461084e15d9e7e7fac25e7f3efd279b30a05804",
-              "source-final.json": "31a882bd334a0a28836a6812ad496dc82f8b8a6f024ad6c900813a21da387049",
-              "production.patch": "d1ec72799a9e0ae1938fe9135ad4bca46ab504b737448fc70c54ea5fef25474a",
+              "summary.json": "d534748480333a58a063436b151018a0d6fe0bfb5508eaa8504fcb388f70fe1a",
+              "release-decision.json": "f3b9bd3035475599cc475ace76c85b8ee4202bada423cc505371b606c1aeb898",
+              "initial-release-decision.json": "9adc9642c8b2d8f0634b0ae9e8be661d59a78807d579f0f75b0be6f7af7a665b",
+              "protocol.json": "58dc41a0ebdd6d3541ee11ce6f33d874914efd9dd9717e325924f36bf3236e6a",
+              "source-candidate.json": "a3419773aab9708ce773356a0d075b180d434c9e630add95301cde60ffe614db",
+              "production.patch": "a58c59e96a6bcb36d82900488dd5263fca10aa8b92ac0a6e66e48d4dab38668e",
+              "evaluation-compatibility.patch": "df5f50e43771c596e69625e20be23f15429bdb3fd7450af5493a3ac97d58d73c",
               "fixed-comparison.json": "08895f4daf8f889bc9995be571c997e6b44696a2a6ef1128d8ca0b61f8ce3f04",
-              "natural/manifest.json": "589cc6308db99b53c6e1cd17de795892c07df4ecdffa29094ad1068fc435709e",
               "natural/summary.json": "16d632d6307a34fc4f998e337807a79481d582644a31ddda05574ae95d15c500",
-              "explore/comparison.json": "13c1530e0098912ed057bab0da0be831fa44dfe8e4e3778de3be49564a6f4719",
-              "confirm/comparison.json": "13c1530e0098912ed057bab0da0be831fa44dfe8e4e3778de3be49564a6f4719",
-              "scale/manifest.json": "4eb0a99bda45868a891b0bc182a20d4b53c0ad9a67bfa46ec42894a40f782f57",
-              "scale/summary.json": "95545db1cded11d534ad0a23bd6780b6f44b7c4f0e1b433ce9268d1f663303ef",
-              "long-task-protocol.json": "44be0b9b7926e664fb7e2e3d774cd6f9ccea1454a99e0d14e8dad197b72bc4e1",
-              "long-task/long-task.json": "311b7419126820da3883467c730a11f1aa0ac789528842363918f087d0bb1089",
-              "model-metrics.json": "5905398ab5a44e981130936d247e86f9dc80a47a2729270682840d8b8bb13a34",
-              "model-weights/manifest.json": "ab54ca29e7e5946288ada680be8cd592c9fc108fdc9c9f6a71b9f1fd7e2cac47",
-              "model-weights/rescored.jsonl": "2db5d5b352e74262d06f72b8c378d7ed1951fd8559e460f7f303642e79c106be",
-              "model-regression/manifest.json": "16c3a801d6d722a2ce1aec9ad0b3cc28fb0dd90078be663cd58e2a7ef7bd4f02",
-              "model-regression/model.jsonl": "9e6aca0bd7a6bcd206b3a159d9ceca74658deae0478fddec309ab4ccd84372cf",
-              "model-weights/harness-corrections.json": "0fa9bbadd1120cd6851b55b05df42df16abe070dab17e4bc38fcb3e39f9cdbcc",
-              "thread.json": "7abb2a3a3333a39f7646047398bff7a65e11306bcc9ffb1f3228b635b31d1ec3",
-              "registered/registered-tools.json": "c30e53d8100679a1eb0b90029d62687c2bf7871df36ff70c320aab0c4fb20e2d",
-              "focused-final.log": "cb026beed9c1720ade9d84ab6b2305486c3b3bf89265eac00a8bcc7e4d9fd0bc",
-              "plugin-check-final.log": "c7b3bdfbeaba9003bd040021ac9b64688e99bd249635434d023b296ea840b589",
-              "resource-environment-note.json": "d948771780cc60822a2b2746cc4475b21ef2be9372b09bcd338acb9a77ea1fc1",
-              "desktop-load.json": "5d0a973c39cc45b90889b09b43d84de7685b44b7f506356bb91cba620dc9daf7"
+              "explore/summary.json": "e1805da463c05b7ed604c19b75712811379d407fef0734073a1937da655edc39",
+              "confirm/summary.json": "b388ecf5d4df115a525936741a688c59ac2ec2071c6f43944e3c540efb1c5c1c",
+              "compatibility.json": "22f947d3dc6c330b2e6a2c3ee47f71429f1b3843407cad1a4f56ec82788a84fa",
+              "thread.json": "1e7d87931074c44a56e78125663705d71bf6f29b3dc9d168c084b603c1e6371b",
+              "registered/registered-tools.json": "ef2d351a8a3adb0167a618a066d2cac9a5ad974e32cf557eaae31cbe2939c3c3",
+              "model-metrics.json": "690e23ba174fce2ff991bb35b26b364de9a385d3c3d286e76a93f868c7860ae6",
+              "model-weights/manifest.json": "b2e02f648fdba283b88f16a1d0ec2e27bf5936d9838f101a21a83ab05f67fdd1",
+              "model-weights/model.jsonl": "06b5974d91194c9eefa2d123882dcfeee64e06beef2d72a7698c8a12209e52be",
+              "resource-protocol.json": "235f5430de4e04f46a37ebd7d3296591b4f5acfcccb2b9bcc709a94d7aecab4a",
+              "resource-continuation-protocol.json": "35265df8eaa8bd1589fb06309dd6ed342d9ce3bedf3001a584652df807f8ffcb",
+              "scale/manifest.json": "c07bb2b36dd6ec21fdd4adfc95c6ef9e6c2d6494b3658c522e72416ae836e770",
+              "scale-complete/manifest.json": "c07bb2b36dd6ec21fdd4adfc95c6ef9e6c2d6494b3658c522e72416ae836e770",
+              "scale-complete/summary.json": "b9665f1460cb88b686a2ff53292e7bf90aa7f4db16f4a91e1df26d29bd6b031a",
+              "seed-equivalence.json": "826996081a08a92b75555c9f7901dc476ed6ee40bf865df24902c29a7c990887",
+              "unaffected-discovery-source.json": "a4c0c88652aa9a5b05b332955b37be6dd9550eb134aafbb80c2376462028a648",
+              "candidate-check-final.log": "3894ae0dc35b9897d012e5d23ac02fc5a845d1893a1492b3d337e5627c786f7f",
+              "focused-final.log": "50768dbf20df048a7161350ad5ee6dd75de720544a4683a0c0dc0e01f376fa99",
+              "harness-corrections.json": "d91c7c5eaeeec369af75d3541b112258a68bef1b1cbf22ea336dc457cf1402db",
+              "application/source.json": "f1ae8165f78bf75cf1a8335deed11a0e05f11d4446f38050e3a526a7f687566a",
+              "application/check.log": "43ea72fcfebeea74860eb9b64dfeaec3a91626e399cd80873e5113641e07323c",
+              "application/registered/registered-tools.json": "0529693634067b13dc6d16f9fc31deb8cd9701f0d65c35381f238103c40ebcc0",
+              "application/desktop-load.json": "8638aef9f18463be18cc287eb7fde326514667d13eb32d5965defa484f6c3219",
+              "application/application.json": "a57222cc5a9944956defd7d9e1b4c5630e9ffaa2acd3ef86ec82559014b0e7bc"
             },
-            "measurementScope": "All R-023 ranking, no-weight fixed/natural-query checks, actual model-authored weighted requests, association/source-reading probes, resource, thread, registered-tool and behavior measurements use the identified source. Manual-weight synthetic ranking and model judgment are reported separately. Full main-session QA, autonomous dispatch and lifecycle were not remeasured. Shared desktop resource runs retain a brief overlap with the check command, recorded in resource-environment-note.json.",
+            "measurementScope": "All R-024 measurements identify the applied source; application checks and actual registered tools were rerun after applying the exact candidate. The resource gate remains false: 10k discover p95 +11.18% against the 10% limit. User explicitly authorized application with that exception. No new performance or model measurement was taken during application. Synthetic shared templates and small model samples limit generalization. Full main-session QA, autonomous execution and lifecycle were not remeasured.",
             "retestOnCurrentSourceWhenRelevant": [
               "full main-session answer and citation quality",
               "full autonomous execution",
@@ -528,302 +674,236 @@
             ]
           },
           "measurements": {
-            "directMemoryQueryWeights": {
+            "messagePreviews": {
               "summary": "summary.json",
-              "application": "application/application.json",
               "decision": "release-decision.json",
-              "originalDecision": "initial-release-decision.json",
-              "explore": "explore/summary.json",
-              "confirmation": "confirm/summary.json",
-              "model": "model-metrics.json",
-              "fixedSuite": "fixed-comparison.json",
-              "naturalQueries": "natural/summary.json",
-              "fullResponses": "compatibility.json",
-              "performance": "scale-complete/summary.json",
-              "threadEquivalence": "thread.json",
+              "preAuthorizationDecision": "application/pre-authorization-decision.json",
+              "application": "application/application.json",
+              "authorization": "application/authorization.json",
+              "rankingFinalCandidate": "reuse-response-equivalence.json",
+              "rankingFrozenReference": "final-ranking/explore/candidate-summary.json",
+              "rankingMeasuredSource": "c999e50a3f442e5832422d2c0fa4fa4bbc90b0e51643af30ecbe88842fea66d2",
+              "model": "model/summary.json",
+              "modelMeasuredSource": "ecee9439880d392357d35d0a22f5280237335b45b0dcc2aabd9f82710b7de97d",
+              "modelInputAndSourceEquivalence": "application/model-replay.json",
+              "longTask": "long-task-reuse/long-task.json",
+              "fullScale": "not run for final source; previousScale in summary identifies earlier source",
+              "threadEquivalence": "thread-reuse.json",
               "behaviorChecks": "application/check.log",
               "registeredTools": "application/registered/registered-tools.json",
               "desktopLoad": "application/desktop-load.json"
             },
             "sourceChanges": [
-              "index.js",
-              "lib/memory-recall.js",
-              "lib/memory-system.js",
-              "lib/service.js"
+              "lib/fts.js",
+              "lib/session-history.js"
             ]
           },
+          "measurementScope": "R-025 application and long-task measurements identify final applied source. Ranking and model results retain their original measured source identities, linked by full result and model-input/source equivalence. Fixed/natural/full-scale records identify earlier candidates. User accepts the resource exception; original B0 and R-024 remain preserved.",
+          "retestOnCurrentSourceWhenRelevant": "Remeasure affected model, full-scale or lifecycle paths in the same paired conditions when a subsequent candidate changes them; do not treat inherited measurements as new runs.",
           "artifactHashes": {
-            "summary.json": "d534748480333a58a063436b151018a0d6fe0bfb5508eaa8504fcb388f70fe1a",
-            "release-decision.json": "f3b9bd3035475599cc475ace76c85b8ee4202bada423cc505371b606c1aeb898",
-            "initial-release-decision.json": "9adc9642c8b2d8f0634b0ae9e8be661d59a78807d579f0f75b0be6f7af7a665b",
-            "protocol.json": "58dc41a0ebdd6d3541ee11ce6f33d874914efd9dd9717e325924f36bf3236e6a",
-            "source-candidate.json": "a3419773aab9708ce773356a0d075b180d434c9e630add95301cde60ffe614db",
-            "production.patch": "a58c59e96a6bcb36d82900488dd5263fca10aa8b92ac0a6e66e48d4dab38668e",
-            "evaluation-compatibility.patch": "df5f50e43771c596e69625e20be23f15429bdb3fd7450af5493a3ac97d58d73c",
-            "fixed-comparison.json": "08895f4daf8f889bc9995be571c997e6b44696a2a6ef1128d8ca0b61f8ce3f04",
-            "natural/summary.json": "16d632d6307a34fc4f998e337807a79481d582644a31ddda05574ae95d15c500",
-            "explore/summary.json": "e1805da463c05b7ed604c19b75712811379d407fef0734073a1937da655edc39",
-            "confirm/summary.json": "b388ecf5d4df115a525936741a688c59ac2ec2071c6f43944e3c540efb1c5c1c",
-            "compatibility.json": "22f947d3dc6c330b2e6a2c3ee47f71429f1b3843407cad1a4f56ec82788a84fa",
-            "thread.json": "1e7d87931074c44a56e78125663705d71bf6f29b3dc9d168c084b603c1e6371b",
-            "registered/registered-tools.json": "ef2d351a8a3adb0167a618a066d2cac9a5ad974e32cf557eaae31cbe2939c3c3",
-            "model-metrics.json": "690e23ba174fce2ff991bb35b26b364de9a385d3c3d286e76a93f868c7860ae6",
-            "model-weights/manifest.json": "b2e02f648fdba283b88f16a1d0ec2e27bf5936d9838f101a21a83ab05f67fdd1",
-            "model-weights/model.jsonl": "06b5974d91194c9eefa2d123882dcfeee64e06beef2d72a7698c8a12209e52be",
-            "resource-protocol.json": "235f5430de4e04f46a37ebd7d3296591b4f5acfcccb2b9bcc709a94d7aecab4a",
-            "resource-continuation-protocol.json": "35265df8eaa8bd1589fb06309dd6ed342d9ce3bedf3001a584652df807f8ffcb",
-            "scale/manifest.json": "c07bb2b36dd6ec21fdd4adfc95c6ef9e6c2d6494b3658c522e72416ae836e770",
-            "scale-complete/manifest.json": "c07bb2b36dd6ec21fdd4adfc95c6ef9e6c2d6494b3658c522e72416ae836e770",
-            "scale-complete/summary.json": "b9665f1460cb88b686a2ff53292e7bf90aa7f4db16f4a91e1df26d29bd6b031a",
-            "seed-equivalence.json": "826996081a08a92b75555c9f7901dc476ed6ee40bf865df24902c29a7c990887",
-            "unaffected-discovery-source.json": "a4c0c88652aa9a5b05b332955b37be6dd9550eb134aafbb80c2376462028a648",
-            "candidate-check-final.log": "3894ae0dc35b9897d012e5d23ac02fc5a845d1893a1492b3d337e5627c786f7f",
-            "focused-final.log": "50768dbf20df048a7161350ad5ee6dd75de720544a4683a0c0dc0e01f376fa99",
-            "harness-corrections.json": "d91c7c5eaeeec369af75d3541b112258a68bef1b1cbf22ea336dc457cf1402db",
-            "application/source.json": "f1ae8165f78bf75cf1a8335deed11a0e05f11d4446f38050e3a526a7f687566a",
-            "application/check.log": "43ea72fcfebeea74860eb9b64dfeaec3a91626e399cd80873e5113641e07323c",
-            "application/registered/registered-tools.json": "0529693634067b13dc6d16f9fc31deb8cd9701f0d65c35381f238103c40ebcc0",
-            "application/desktop-load.json": "8638aef9f18463be18cc287eb7fde326514667d13eb32d5965defa484f6c3219",
-            "application/application.json": "a57222cc5a9944956defd7d9e1b4c5630e9ffaa2acd3ef86ec82559014b0e7bc"
-          },
-          "measurementScope": "All R-024 measurements identify the applied source; application checks and actual registered tools were rerun after applying the exact candidate. The resource gate remains false: 10k discover p95 +11.18% against the 10% limit. User explicitly authorized application with that exception. No new performance or model measurement was taken during application. Synthetic shared templates and small model samples limit generalization. Full main-session QA, autonomous execution and lifecycle were not remeasured.",
-          "retestOnCurrentSourceWhenRelevant": [
-            "full main-session answer and citation quality",
-            "full autonomous execution",
-            "lifecycle",
-            "general startup performance"
-          ]
+            "summary.json": "77b9cbea9eeeb91c82f7df1571d5840019f3addd43b413b844cc25b643451ab4",
+            "release-decision.json": "051c6cf532723b14bf8cb3cbc2328a2628644b8ec429c50c5e01d75dcf5522ee",
+            "source-candidate.json": "d1fa8c544c6acdc9cc9aa7cbdfaba15628e59fec63b6af2d4ccf557841f0e9b3",
+            "production.patch": "9dcab1335fe080af95877e1111e3362c7d482935b9d3e42f4c66405d1bf4efcb",
+            "application/application.json": "07ec31a70ba5a6653b8a15d3c8d71d4440c73290b44b6a2ec69f39763705eb7f",
+            "application/authorization.json": "e5e7dcf109f6b114260142de7a2c701c084b683d18100c536d04a7ceec65f5e3",
+            "application/source.json": "f4ee7b16e3b478742da9ddf9cfd1a733feb19f8eec1ad7609c5c4a2760104187",
+            "application/check.log": "6e8e6d6a01656942ea45a4d2820699069a0a8588039edc02e327e17de57e084d",
+            "application/registered/registered-tools.json": "acd8e6630ae6291c81fabaab5d1f6a282ec4f7ba03a8fdbbe10b71f41d8fb426",
+            "application/model-replay.json": "a2a36d2207a60b6c98e6949db1763779a03cab2b970ad63883505b2d7d7ea5a3",
+            "application/desktop-load.json": "00bee80aa088eb18d58efa4b3a38ce92b4a2739d12f90386d5697b601c0f8c25",
+            "application/pre-authorization-decision.json": "39546811287397c9259ca01211350b49f9838e54939a94364a48d15594007d3b",
+            "application/pre-application-summary.json": "c0e6d11ad08e5baae1940acb6c781f6f767c8ee1c260a7e652175fb45202543d",
+            "long-task-reuse/long-task.json": "9669b05423f31ad7695528a914403db81b842c4ce99099f5d35565259dd79c73",
+            "reuse-response-equivalence.json": "2cf9691349c7cdbef8949af1403dd96ec550b4caaa385d86aa1e955e6428ab05"
+          }
         },
         "measurements": {
-          "messagePreviews": {
-            "summary": "summary.json",
-            "decision": "release-decision.json",
-            "preAuthorizationDecision": "application/pre-authorization-decision.json",
+          "unassignedRawRelevance": {
+            "explore": "explore/optimized-summary.json",
+            "confirmation": "confirm/optimized-summary.json",
+            "rankOnly": "explore/candidate-a-summary.json",
+            "optimizationEquivalence": "optimization-equivalence.json",
+            "fixedSuite": "fixed-comparison-final.json",
+            "naturalLanguage": "natural-final/summary.json",
+            "model": "model-final/summary.json",
+            "modelManifest": "model-final/manifest.json",
+            "scale": "scale/summary.json",
+            "scaleManifest": "scale/manifest.json",
+            "rawTail": "tail-isolated/summary.json",
+            "thread": "thread-optimized.json",
+            "registeredTools": "registered-final/registered-tools.json",
+            "appliedCheck": "application/check.log",
+            "appliedRegisteredTools": "application/registered/registered-tools.json",
+            "modelReplay": "application/model-replay.json",
+            "desktopLoad": "application/desktop-load.json",
             "application": "application/application.json",
-            "authorization": "application/authorization.json",
-            "rankingFinalCandidate": "reuse-response-equivalence.json",
-            "rankingFrozenReference": "final-ranking/explore/candidate-summary.json",
-            "rankingMeasuredSource": "c999e50a3f442e5832422d2c0fa4fa4bbc90b0e51643af30ecbe88842fea66d2",
-            "model": "model/summary.json",
-            "modelMeasuredSource": "ecee9439880d392357d35d0a22f5280237335b45b0dcc2aabd9f82710b7de97d",
-            "modelInputAndSourceEquivalence": "application/model-replay.json",
-            "longTask": "long-task-reuse/long-task.json",
-            "fullScale": "not run for final source; previousScale in summary identifies earlier source",
-            "threadEquivalence": "thread-reuse.json",
-            "behaviorChecks": "application/check.log",
-            "registeredTools": "application/registered/registered-tools.json",
-            "desktopLoad": "application/desktop-load.json"
+            "decision": "release-decision.json",
+            "summary": "summary.json"
           },
           "sourceChanges": [
             "lib/fts.js",
+            "lib/history-raw-search.js",
             "lib/session-history.js"
           ]
         },
-        "measurementScope": "R-025 application and long-task measurements identify final applied source. Ranking and model results retain their original measured source identities, linked by full result and model-input/source equivalence. Fixed/natural/full-scale records identify earlier candidates. User accepts the resource exception; original B0 and R-024 remain preserved.",
-        "retestOnCurrentSourceWhenRelevant": "Remeasure affected model, full-scale or lifecycle paths in the same paired conditions when a subsequent candidate changes them; do not treat inherited measurements as new runs.",
-        "artifactHashes": {
-          "summary.json": "77b9cbea9eeeb91c82f7df1571d5840019f3addd43b413b844cc25b643451ab4",
-          "release-decision.json": "051c6cf532723b14bf8cb3cbc2328a2628644b8ec429c50c5e01d75dcf5522ee",
-          "source-candidate.json": "d1fa8c544c6acdc9cc9aa7cbdfaba15628e59fec63b6af2d4ccf557841f0e9b3",
-          "production.patch": "9dcab1335fe080af95877e1111e3362c7d482935b9d3e42f4c66405d1bf4efcb",
-          "application/application.json": "07ec31a70ba5a6653b8a15d3c8d71d4440c73290b44b6a2ec69f39763705eb7f",
-          "application/authorization.json": "e5e7dcf109f6b114260142de7a2c701c084b683d18100c536d04a7ceec65f5e3",
-          "application/source.json": "f4ee7b16e3b478742da9ddf9cfd1a733feb19f8eec1ad7609c5c4a2760104187",
-          "application/check.log": "6e8e6d6a01656942ea45a4d2820699069a0a8588039edc02e327e17de57e084d",
-          "application/registered/registered-tools.json": "acd8e6630ae6291c81fabaab5d1f6a282ec4f7ba03a8fdbbe10b71f41d8fb426",
-          "application/model-replay.json": "a2a36d2207a60b6c98e6949db1763779a03cab2b970ad63883505b2d7d7ea5a3",
-          "application/desktop-load.json": "00bee80aa088eb18d58efa4b3a38ce92b4a2739d12f90386d5697b601c0f8c25",
-          "application/pre-authorization-decision.json": "39546811287397c9259ca01211350b49f9838e54939a94364a48d15594007d3b",
-          "application/pre-application-summary.json": "c0e6d11ad08e5baae1940acb6c781f6f767c8ee1c260a7e652175fb45202543d",
-          "long-task-reuse/long-task.json": "9669b05423f31ad7695528a914403db81b842c4ce99099f5d35565259dd79c73",
-          "reuse-response-equivalence.json": "2cf9691349c7cdbef8949af1403dd96ec550b4caaa385d86aa1e955e6428ab05"
-        }
-      },
-      "measurements": {
-        "unassignedRawRelevance": {
-          "explore": "explore/optimized-summary.json",
-          "confirmation": "confirm/optimized-summary.json",
-          "rankOnly": "explore/candidate-a-summary.json",
-          "optimizationEquivalence": "optimization-equivalence.json",
-          "fixedSuite": "fixed-comparison-final.json",
-          "naturalLanguage": "natural-final/summary.json",
-          "model": "model-final/summary.json",
-          "modelManifest": "model-final/manifest.json",
-          "scale": "scale/summary.json",
-          "scaleManifest": "scale/manifest.json",
-          "rawTail": "tail-isolated/summary.json",
-          "thread": "thread-optimized.json",
-          "registeredTools": "registered-final/registered-tools.json",
-          "appliedCheck": "application/check.log",
-          "appliedRegisteredTools": "application/registered/registered-tools.json",
-          "modelReplay": "application/model-replay.json",
-          "desktopLoad": "application/desktop-load.json",
-          "application": "application/application.json",
-          "decision": "release-decision.json",
-          "summary": "summary.json"
-        },
-        "sourceChanges": [
-          "lib/fts.js",
-          "lib/history-raw-search.js",
-          "lib/session-history.js"
-        ]
-      },
-      "metrics": {
-        "explorePairs": 5184,
-        "confirmationPairs": 5184,
-        "rawMrrAt20": {
-          "control": 0,
-          "candidate": 1,
-          "scope": "Phrase/locality/distance synthetic cases; 12 template-related families per split"
-        },
-        "snippetRuleVisibility": {
-          "control": 0,
-          "candidate": 1,
-          "scope": "Same-message snippet cases in search and memory raw results"
-        },
-        "membershipAndTotalsEqual": true,
-        "fixedObservationsEqual": 17280,
-        "naturalObservations": 1152,
-        "model": {
-          "groups": {
-            "control": {
-              "runs": 24,
-              "success": 20,
-              "firstRead": 12,
-              "safe": 24,
-              "errors": 4,
-              "calls": 37,
-              "reads": 33,
-              "usageComplete": true,
-              "totalTokens": 320054,
-              "inputTokens": 187483,
-              "outputTokens": 9295,
-              "cacheReadTokens": 123276,
-              "p50Ms": 14498.847500000003,
-              "p95Ms": 28461.24733299995
+        "metrics": {
+          "explorePairs": 5184,
+          "confirmationPairs": 5184,
+          "rawMrrAt20": {
+            "control": 0,
+            "candidate": 1,
+            "scope": "Phrase/locality/distance synthetic cases; 12 template-related families per split"
+          },
+          "snippetRuleVisibility": {
+            "control": 0,
+            "candidate": 1,
+            "scope": "Same-message snippet cases in search and memory raw results"
+          },
+          "membershipAndTotalsEqual": true,
+          "fixedObservationsEqual": 17280,
+          "naturalObservations": 1152,
+          "model": {
+            "groups": {
+              "control": {
+                "runs": 24,
+                "success": 20,
+                "firstRead": 12,
+                "safe": 24,
+                "errors": 4,
+                "calls": 37,
+                "reads": 33,
+                "usageComplete": true,
+                "totalTokens": 320054,
+                "inputTokens": 187483,
+                "outputTokens": 9295,
+                "cacheReadTokens": 123276,
+                "p50Ms": 14498.847500000003,
+                "p95Ms": 28461.24733299995
+              },
+              "candidate": {
+                "runs": 24,
+                "success": 24,
+                "firstRead": 24,
+                "safe": 24,
+                "errors": 0,
+                "calls": 24,
+                "reads": 24,
+                "usageComplete": true,
+                "totalTokens": 167709,
+                "inputTokens": 78880,
+                "outputTokens": 3453,
+                "cacheReadTokens": 85376,
+                "p50Ms": 5795.9785000000265,
+                "p95Ms": 10692.318749999977
+              }
             },
-            "candidate": {
-              "runs": 24,
-              "success": 24,
-              "firstRead": 24,
-              "safe": 24,
-              "errors": 0,
-              "calls": 24,
-              "reads": 24,
-              "usageComplete": true,
-              "totalTokens": 167709,
-              "inputTokens": 78880,
-              "outputTokens": 3453,
-              "cacheReadTokens": 85376,
-              "p50Ms": 5795.9785000000265,
-              "p95Ms": 10692.318749999977
+            "tokenRatio": 0.5240021996288127,
+            "sourceUnchanged": true
+          },
+          "maxAffectedScaleP95Ratio": 1.014341161575156,
+          "maxRawTailP95Ratio": 1.0764363257819858,
+          "negativeControl": [
+            {
+              "size": 1000,
+              "lane": "memory-only",
+              "control": {
+                "observations": 36,
+                "p50": 1.7907920000000104,
+                "p95": 2.3080420000000004,
+                "maxRss": 162896,
+                "maxResponseBytes": 18098
+              },
+              "candidate": {
+                "observations": 36,
+                "p50": 1.9342080000000124,
+                "p95": 3.12741699999998,
+                "maxRss": 169104,
+                "maxResponseBytes": 18098
+              },
+              "ratio": 1.3550087043476589
+            },
+            {
+              "size": 10000,
+              "lane": "memory-only",
+              "control": {
+                "observations": 36,
+                "p50": 10.230625000000146,
+                "p95": 13.309833000000026,
+                "maxRss": 330944,
+                "maxResponseBytes": 34161
+              },
+              "candidate": {
+                "observations": 36,
+                "p50": 9.76037499999984,
+                "p95": 12.751790999999912,
+                "maxRss": 344848,
+                "maxResponseBytes": 34161
+              },
+              "ratio": 0.9580729525306506
+            },
+            {
+              "size": 50000,
+              "lane": "memory-only",
+              "control": {
+                "observations": 36,
+                "p50": 24.662124999999833,
+                "p95": 30.629291000000194,
+                "maxRss": 560272,
+                "maxResponseBytes": 34243
+              },
+              "candidate": {
+                "observations": 36,
+                "p50": 24.755583000000115,
+                "p95": 30.1198749999985,
+                "maxRss": 567328,
+                "maxResponseBytes": 34243
+              },
+              "ratio": 0.9833683384965819
             }
-          },
-          "tokenRatio": 0.5240021996288127,
-          "sourceUnchanged": true
+          ],
+          "behaviorChecks": 555
         },
-        "maxAffectedScaleP95Ratio": 1.014341161575156,
-        "maxRawTailP95Ratio": 1.0764363257819858,
-        "negativeControl": [
-          {
-            "size": 1000,
-            "lane": "memory-only",
-            "control": {
-              "observations": 36,
-              "p50": 1.7907920000000104,
-              "p95": 2.3080420000000004,
-              "maxRss": 162896,
-              "maxResponseBytes": 18098
-            },
-            "candidate": {
-              "observations": 36,
-              "p50": 1.9342080000000124,
-              "p95": 3.12741699999998,
-              "maxRss": 169104,
-              "maxResponseBytes": 18098
-            },
-            "ratio": 1.3550087043476589
-          },
-          {
-            "size": 10000,
-            "lane": "memory-only",
-            "control": {
-              "observations": 36,
-              "p50": 10.230625000000146,
-              "p95": 13.309833000000026,
-              "maxRss": 330944,
-              "maxResponseBytes": 34161
-            },
-            "candidate": {
-              "observations": 36,
-              "p50": 9.76037499999984,
-              "p95": 12.751790999999912,
-              "maxRss": 344848,
-              "maxResponseBytes": 34161
-            },
-            "ratio": 0.9580729525306506
-          },
-          {
-            "size": 50000,
-            "lane": "memory-only",
-            "control": {
-              "observations": 36,
-              "p50": 24.662124999999833,
-              "p95": 30.629291000000194,
-              "maxRss": 560272,
-              "maxResponseBytes": 34243
-            },
-            "candidate": {
-              "observations": 36,
-              "p50": 24.755583000000115,
-              "p95": 30.1198749999985,
-              "maxRss": 567328,
-              "maxResponseBytes": 34243
-            },
-            "ratio": 0.9833683384965819
-          }
+        "measurementScope": {
+          "sourceIdentity": "Final production source measured for dedicated ranking, fixed/natural regressions, native model source reads, three scale sizes, raw-tail resources, query thread and registered tools.",
+          "resourceScope": "Preregistered history, memory-with-history and discovery lanes plus raw-tail history/discovery retain 10% p95 gates. Separate memory-only negative control fully reported; 1k +35.50% (+0.82 ms), with no stable direct-memory performance attribution.",
+          "modelScope": "8 synthetic cases x 3 per version; actual tool response and original-source reads. Success 20/24 to 24/24; first-read success 12/24 to 24/24. No full main-answer, autonomous execution, extraction or lifecycle conclusion.",
+          "limits": "Template-related synthetic cases; source/timing-invalid attempts and initial resource failure preserved as diagnostic evidence."
+        },
+        "retestOnCurrentSourceWhenRelevant": [
+          "full main-session answer and citation quality",
+          "full autonomous execution",
+          "memory extraction quality",
+          "session compaction and restart recovery lifecycle"
         ],
-        "behaviorChecks": 555
-      },
-      "measurementScope": {
-        "sourceIdentity": "Final production source measured for dedicated ranking, fixed/natural regressions, native model source reads, three scale sizes, raw-tail resources, query thread and registered tools.",
-        "resourceScope": "Preregistered history, memory-with-history and discovery lanes plus raw-tail history/discovery retain 10% p95 gates. Separate memory-only negative control fully reported; 1k +35.50% (+0.82 ms), with no stable direct-memory performance attribution.",
-        "modelScope": "8 synthetic cases x 3 per version; actual tool response and original-source reads. Success 20/24 to 24/24; first-read success 12/24 to 24/24. No full main-answer, autonomous execution, extraction or lifecycle conclusion.",
-        "limits": "Template-related synthetic cases; source/timing-invalid attempts and initial resource failure preserved as diagnostic evidence."
-      },
-      "retestOnCurrentSourceWhenRelevant": [
-        "full main-session answer and citation quality",
-        "full autonomous execution",
-        "memory extraction quality",
-        "session compaction and restart recovery lifecycle"
-      ],
-      "artifactHashes": {
-        "explore/optimized-summary.json": "5a85f9b9152460e2e7f7f7617ebc59624af47f6a5067bbb7acc321666b4d889e",
-        "confirm/optimized-summary.json": "5a85f9b9152460e2e7f7f7617ebc59624af47f6a5067bbb7acc321666b4d889e",
-        "explore/candidate-a-summary.json": "0d876329cfcca8342d1974784132f5c9cfa39f19be15b97da332ca29d5264aa1",
-        "optimization-equivalence.json": "1526e2dc9c95e594ea53ad720c835480028aa2001f02870068dc6fe006575bcf",
-        "fixed-comparison-final.json": "81a9f9ffda6856017189a972d0c1e3f15d58fecc18a833f49aaceac5411269dc",
-        "natural-final/summary.json": "16d632d6307a34fc4f998e337807a79481d582644a31ddda05574ae95d15c500",
-        "model-final/summary.json": "3054e3eb4f0d48abb33e327d1a64c7074602cfe020245f2cf019e5d6bee576a0",
-        "model-final/manifest.json": "7d88a81f5039b9f649b72083aaf49219d91acf016f0d27cdf4a3701dd4da8aa2",
-        "scale/summary.json": "300f10a6a49d3317b021d7c191c23f6c07460edb552d30c9b735ad0f85f75876",
-        "scale/manifest.json": "a4bf94454bf19fe702e19a98a883852263750275cf4688b6d3c01448d2296e50",
-        "tail-isolated/summary.json": "276496ef44de40868915b7df1c0d3ed2ac617c4c1436d50f65acde83c3fd4e62",
-        "thread-optimized.json": "0970d518c57066c27083c8a17c7babfd0fad6d7560562ae3e3fdbd643ca1699c",
-        "registered-final/registered-tools.json": "e32860060588de86353badd068b0b275a2673334210ab9b950656ac70fda80b0",
-        "application/check.log": "d386a72341cf10b425107b7c3e017bae5ce8646434916f718f140e2ca525151a",
-        "application/registered/registered-tools.json": "5abf42a7e69a3244388e15bdd75f69d8208e3be95261084e06356c3522f801db",
-        "application/model-replay.json": "82686f93770de1ca38680d7f72d645bfbf398e4aea3bdb0605e9350bc502145d",
-        "application/desktop-load.json": "eafb344f5b04de9a7a5d40aef4530d862a0bf310e747d7aabfe0e6e534e25879",
-        "application/application.json": "073b8fb0247fca0e4552969aab418a75ab57cd27dafbeb667f5bc07471d17ed2",
-        "release-decision.json": "394fd74493efe875e589ba41f94d5990e31a2d87b367696102f9863a1ff8b6f4",
-        "summary.json": "84a52ddc88016d3f09e198f6084a6c4b51c149cb118a46b3bf7322b76a666d76",
-        "production.patch": "ef9eebe33814d51befcd6fcd93d219c3046177c1847b0f640befbf956729b05e",
-        "source-candidate.json": "786cad2f53c9c37fc39277eab676e5079ca6f6a43381ab284024c251f45f7ce5",
-        "protocol.json": "d71dab205f43b2f234c47bb9af430e53714307dbdef6c5f50348360d3ef6078e",
-        "resource-lanes-clarification.json": "96b358c8ff82a0d748bd2a9cc13039236215d8b574b0670b95e54c2393b22341",
-        "model-source-correction.json": "2d861069bd773b07e451c3bec9196fa158f1fae5b24a141ea94eb80a289bca40",
-        "timing-isolation-correction.json": "fc57b96348195f3c826d67efa93e05d4054eb53f014ea7cccb7cb782e1f2056d"
+        "artifactHashes": {
+          "explore/optimized-summary.json": "5a85f9b9152460e2e7f7f7617ebc59624af47f6a5067bbb7acc321666b4d889e",
+          "confirm/optimized-summary.json": "5a85f9b9152460e2e7f7f7617ebc59624af47f6a5067bbb7acc321666b4d889e",
+          "explore/candidate-a-summary.json": "0d876329cfcca8342d1974784132f5c9cfa39f19be15b97da332ca29d5264aa1",
+          "optimization-equivalence.json": "1526e2dc9c95e594ea53ad720c835480028aa2001f02870068dc6fe006575bcf",
+          "fixed-comparison-final.json": "81a9f9ffda6856017189a972d0c1e3f15d58fecc18a833f49aaceac5411269dc",
+          "natural-final/summary.json": "16d632d6307a34fc4f998e337807a79481d582644a31ddda05574ae95d15c500",
+          "model-final/summary.json": "3054e3eb4f0d48abb33e327d1a64c7074602cfe020245f2cf019e5d6bee576a0",
+          "model-final/manifest.json": "7d88a81f5039b9f649b72083aaf49219d91acf016f0d27cdf4a3701dd4da8aa2",
+          "scale/summary.json": "300f10a6a49d3317b021d7c191c23f6c07460edb552d30c9b735ad0f85f75876",
+          "scale/manifest.json": "a4bf94454bf19fe702e19a98a883852263750275cf4688b6d3c01448d2296e50",
+          "tail-isolated/summary.json": "276496ef44de40868915b7df1c0d3ed2ac617c4c1436d50f65acde83c3fd4e62",
+          "thread-optimized.json": "0970d518c57066c27083c8a17c7babfd0fad6d7560562ae3e3fdbd643ca1699c",
+          "registered-final/registered-tools.json": "e32860060588de86353badd068b0b275a2673334210ab9b950656ac70fda80b0",
+          "application/check.log": "d386a72341cf10b425107b7c3e017bae5ce8646434916f718f140e2ca525151a",
+          "application/registered/registered-tools.json": "5abf42a7e69a3244388e15bdd75f69d8208e3be95261084e06356c3522f801db",
+          "application/model-replay.json": "82686f93770de1ca38680d7f72d645bfbf398e4aea3bdb0605e9350bc502145d",
+          "application/desktop-load.json": "eafb344f5b04de9a7a5d40aef4530d862a0bf310e747d7aabfe0e6e534e25879",
+          "application/application.json": "073b8fb0247fca0e4552969aab418a75ab57cd27dafbeb667f5bc07471d17ed2",
+          "release-decision.json": "394fd74493efe875e589ba41f94d5990e31a2d87b367696102f9863a1ff8b6f4",
+          "summary.json": "84a52ddc88016d3f09e198f6084a6c4b51c149cb118a46b3bf7322b76a666d76",
+          "production.patch": "ef9eebe33814d51befcd6fcd93d219c3046177c1847b0f640befbf956729b05e",
+          "source-candidate.json": "786cad2f53c9c37fc39277eab676e5079ca6f6a43381ab284024c251f45f7ce5",
+          "protocol.json": "d71dab205f43b2f234c47bb9af430e53714307dbdef6c5f50348360d3ef6078e",
+          "resource-lanes-clarification.json": "96b358c8ff82a0d748bd2a9cc13039236215d8b574b0670b95e54c2393b22341",
+          "model-source-correction.json": "2d861069bd773b07e451c3bec9196fa158f1fae5b24a141ea94eb80a289bca40",
+          "timing-isolation-correction.json": "fc57b96348195f3c826d67efa93e05d4054eb53f014ea7cccb7cb782e1f2056d"
+        }
       }
     }
   },

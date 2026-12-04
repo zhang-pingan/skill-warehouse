@@ -21,6 +21,11 @@ export function apply(ctx) {
           assert.equal(rows[0]?.id, expectedId)
           assert.equal(rows[0]?.match?.extent, expectedExtent)
           assert.deepEqual(rows[0]?.matchedTerms, expectedTerms.map(term => term.toLocaleLowerCase()))
+          assert.deepEqual(rows[0]?.contextRead, { action: 'memory_get', evidenceId: rows[0].evidenceId,
+            contextLimit: 6, projectId: args.projectId })
+          const context = await request(rows[0].contextRead)
+          assert.equal(typeof context.content, 'string')
+          assert(Array.isArray(context.surrounding))
           if (discovery) {
             assert(value.blocked)
             assert.equal(value.code, 'EXECUTION_TARGET_NOT_FOUND')

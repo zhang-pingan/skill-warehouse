@@ -1,0 +1,14 @@
+diff --git a/skills/personal-agent-core/lib/session-history.js b/skills/personal-agent-core/lib/session-history.js
+index 182deaa..5a21c30 100644
+--- a/skills/personal-agent-core/lib/session-history.js
++++ b/skills/personal-agent-core/lib/session-history.js
+@@ -416,7 +416,8 @@ export class SessionHistory {
+           ...(search.queryWeights ? { queryWeight: score.queryWeight, weightingApplied: sort !== 'recent' } : {}),
+           local: { coverage: score.coverage, width: Number.isFinite(score.width) ? score.width : null } },
+         preview: { coveredTerms: search.fullTerms.filter(term => snippetTerms.includes(term)), unshownTerms: matchedTerms.filter(term => !snippetTerms.includes(term)), truncated: content !== text },
+-        next: { action: 'memory_get', historyMessageId: message.message_id, ...(projectId ? { projectId } : {}) } }
++        next: { action: 'memory_get', historyMessageId: message.message_id, ...(projectId ? { projectId } : {}) },
++        ...(message.evidence_id ? { contextRead: { action: 'memory_get', evidenceId: message.evidence_id, contextLimit: 6, ...(projectId ? { projectId } : {}) } } : {}) }
+       return row
+     }
+     if (rawSearch && supplementaryTerms.length && !taskId) for (const message of this.db.prepare(`SELECT m.*,s.system,s.external_id FROM history_messages m JOIN session_refs s USING(session_ref_id) WHERE ${rawClauses.join(' AND ')} ORDER BY m.occurred_at DESC,m.message_id`).iterate(...rawParams)) {

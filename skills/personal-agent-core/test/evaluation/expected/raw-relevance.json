@@ -49,6 +49,12 @@
         "action": "memory_get",
         "historyMessageId": "raw-explore-0-phrase-m00",
         "projectId": "<fixture-project>"
+      },
+      "contextRead": {
+        "action": "memory_get",
+        "evidenceId": "evidence_8169f8c0bc976e45e5ed5d7aa069335a",
+        "contextLimit": 6,
+        "projectId": "<fixture-project>"
       }
     }
   },
@@ -101,6 +107,12 @@
       "next": {
         "action": "memory_get",
         "historyMessageId": "raw-explore-0-phrase-m00",
+        "projectId": "<fixture-project>"
+      },
+      "contextRead": {
+        "action": "memory_get",
+        "evidenceId": "evidence_8169f8c0bc976e45e5ed5d7aa069335a",
+        "contextLimit": 6,
         "projectId": "<fixture-project>"
       }
     }
@@ -155,6 +167,12 @@
         "action": "memory_get",
         "historyMessageId": "raw-explore-0-snippet-m00",
         "projectId": "<fixture-project>"
+      },
+      "contextRead": {
+        "action": "memory_get",
+        "evidenceId": "evidence_4ba926d8dd68b3bfd7016ecf816ffd42",
+        "contextLimit": 6,
+        "projectId": "<fixture-project>"
       }
     }
   },
@@ -207,6 +225,12 @@
       "next": {
         "action": "memory_get",
         "historyMessageId": "raw-explore-0-snippet-m00",
+        "projectId": "<fixture-project>"
+      },
+      "contextRead": {
+        "action": "memory_get",
+        "evidenceId": "evidence_4ba926d8dd68b3bfd7016ecf816ffd42",
+        "contextLimit": 6,
         "projectId": "<fixture-project>"
       }
     }

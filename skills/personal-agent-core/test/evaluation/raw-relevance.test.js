@@ -155,6 +155,7 @@ test('raw public result and excerpt match the keyless owner-local snapshot', asy
       const value = await f.service.operate({ action, ...f.args(item) })
       const raw = rawLane(value, action === 'search_history' ? 'history' : 'memory')[0]
       raw.next.projectId = '<fixture-project>'
+      raw.contextRead.projectId = '<fixture-project>'
       actual.push({ kind, action, raw })
     }
   }
