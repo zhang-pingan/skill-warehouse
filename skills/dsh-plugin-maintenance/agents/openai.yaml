@@ -1,0 +1,4 @@
+interface:
+  display_name: "DeepSeek Harness 插件开发维护"
+  short_description: "开发、维护和排查 Harness 插件，按需参考上游 skill 与实践规范"
+  default_prompt: "使用 $dsh-plugin-maintenance 开发或维护当前 DeepSeek Harness 插件，先确认运行环境与相关上游 skill，再完成修改和验证。"
