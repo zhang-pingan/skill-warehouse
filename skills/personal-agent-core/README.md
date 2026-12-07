@@ -31,6 +31,8 @@ Each changed task version binds its title, goal, summary, state and source hashe
 
 Historical task queries and direct memory search accept optional caller-authored `queryWeights` for complete query words. They refine tied relevance levels within each group and the relevance order of owned task-message previews and eligible unassigned source leads, preserving the existing admission and continuation checks. Direct memories retain priority over task-linked memories; see [history search](docs/history-and-knowledge.md#检索与来源读取) for validation, scoring and pagination.
 
+`memory_search.entities` ranks eligible canonical-name equality first, then source-verified alias equality, complete query phrases and other whole-word matches. Ties retain update-time and ID order. Entity results use the configured batch size; entity pagination and caller query weights are not applied to this group.
+
 Memory search can combine a documented alias of a linked entity with topic terms from the memory. The alias must have readable, unredacted source evidence within any requested project and source-system filters. Results cite the memory's own sources.
 
 The memory browser searches task summaries, memories and entities by default. More filters offers Today, Last 7 days and Last 30 days. It shows both endpoints and remembers the last selected shortcut in the browser. Editing a date clears the shortcut and restores Last 30 days on the next opening. **Search original conversations and execution records** is local to that page and defaults off. Raw hits group under tasks. Unprocessed, unresolved and no-task hits are supplementary and use the same applicable filters. Load more retains earlier results and adds graph connections to previously loaded endpoints.

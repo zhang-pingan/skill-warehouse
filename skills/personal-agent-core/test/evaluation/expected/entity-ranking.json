@@ -1,0 +1,11 @@
+[
+  {"kind":"canonical","type":"project","names":["Atlas Billing","Atlas operations 25 Billing","Atlas operations 24 Billing"]},
+  {"kind":"alias","type":"project","names":["Registered service explore 0","Atlas operations 25 Billing","Atlas operations 24 Billing"]},
+  {"kind":"phrase","type":"project","names":["Atlas Billing handbook","Atlas operations 25 Billing","Atlas operations 24 Billing"]},
+  {"kind":"canonical","type":"repository","names":["星河 账单","星河 operations 25 账单","星河 operations 24 账单"]},
+  {"kind":"alias","type":"repository","names":["Registered service explore 1","星河 operations 25 账单","星河 operations 24 账单"]},
+  {"kind":"phrase","type":"repository","names":["星河 账单 handbook","星河 operations 25 账单","星河 operations 24 账单"]},
+  {"kind":"canonical","type":"person","names":["Cedar Archive","Cedar operations 25 Archive","Cedar operations 24 Archive"]},
+  {"kind":"alias","type":"person","names":["Registered service explore 2","Cedar operations 25 Archive","Cedar operations 24 Archive"]},
+  {"kind":"phrase","type":"person","names":["Cedar Archive handbook","Cedar operations 25 Archive","Cedar operations 24 Archive"]}
+]

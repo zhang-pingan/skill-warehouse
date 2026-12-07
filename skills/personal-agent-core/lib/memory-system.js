@@ -3,7 +3,7 @@ import { backgroundLanguage } from './session-history.js'
 import { extractionInputs } from './memory-extraction-input.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 import { cleanText, nowIso, parseJson, sha256, stableId } from './ids.js'
-import { completeSearchTerms, searchTerms, matchedSearchTerms, matchesSearchTerms, resolveQueryWeights } from './fts.js'
+import { completeSearchTerms, searchTerms, matchedSearchTerms, matchesSearchTerms, resolveQueryWeights, normalizeTaskLabel, compileHistoryPreviewPhrase } from './fts.js'
 import { refreshMemorySearchIndex } from './memory-search-index.js'
 import { MemoryProjectScope, containsOnlyProjectQuotes, evidenceProject } from './memory-project-scope.js'
 import { readEvidenceContext } from './evidence-context.js'
@@ -472,15 +472,21 @@ export class MemorySystem {
     }
     if (from) { entityClauses.push('e.recorded_at>=?'); entityParams.push(from) }
     if (to) { entityClauses.push('e.recorded_at<=?'); entityParams.push(to) }
+    const entityQuery = normalizeTaskLabel(text)
+    const entityPhrase = new RegExp(compileHistoryPreviewPhrase(text).source, 'u')
     const entityRows = this.db.prepare(`SELECT DISTINCT e.* FROM memory_entities e LEFT JOIN memory_aliases a USING(entity_id)
       WHERE ${entityClauses.join(' AND ')} ORDER BY e.updated_at DESC,e.entity_id`)
-      .all(...entityParams).filter(row => {
+      .all(...entityParams).flatMap(row => {
         const aliases = this.db.prepare(`SELECT a.alias,a.evidence_id FROM memory_aliases a JOIN evidence e USING(evidence_id)
           JOIN source_blobs b USING(content_hash) WHERE a.entity_id=? AND e.redaction_state='none'
           AND instr(source_text(b.content,b.compressed,b.content_hash),a.alias)>0`).all(row.entity_id)
         const names = [row.canonical_name, ...aliases.filter(alias => !project || project.has('experience', alias.evidence_id)).map(alias => alias.alias)]
-        return names.some(name => matchesSearchTerms(name, terms))
-      }).slice(0, count).map(row => {
+        const matchedNames = names.filter(name => matchesSearchTerms(name, terms)).map(normalizeTaskLabel)
+        if (!matchedNames.length) return []
+        const rank = normalizeTaskLabel(row.canonical_name) === entityQuery ? 3
+          : matchedNames.includes(entityQuery) ? 2 : matchedNames.some(name => entityPhrase.test(name)) ? 1 : 0
+        return [{ row, rank }]
+      }).sort((a, b) => b.rank - a.rank).slice(0, count).map(({ row }) => {
         const entity = rowEntity(row)
         return project ? project.entityView(entity) : entity
       })

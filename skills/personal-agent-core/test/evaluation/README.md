@@ -23,13 +23,13 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 
 本目录根部的 JavaScript 与 JSON 文件保存执行、评分、评测自检、语料和机器可读协议；`docs/` 保存评测文档，`results/` 保存冻结证据。方案与逐步验证文档仅在任务进行期间维护；任务结束后将可持续使用的规则并入本说明及对应主题，删除临时方案和记录。
 
-当前检索对照为已应用的 R-028 邻近上下文读取指引，R-027 为直接前序对照，原始 B0 用于累计比较。R-028 仅在有 `evidenceId` 的未归属原文结果上增加 `contextRead`；命中、排序和分页保持不变。新的 12 个上下文必需来源族中，模型在三次实际读取内给出有锚点及邻近来源支持的判断从 1/36 提高到 10/36，差值 +25.00 个百分点，按来源族 bootstrap 的 95% 区间为 [+8.33, +41.67] 个百分点。候选无效上下文参数为 0/48，exact-only 负对照无多余邻近读取；模型 token 下降 44.88%，成功上下文读取 p95 增幅 5.58%。全插件检查 573/573，实际注册工具检查 6 组通过，桌面主会话、后台状态与记忆系统已读取核验。完整范围和来源哈希见[基线索引](baselines.json)及[R-028 应用记录](results/r-028-context-guidance/application/application.json)。本实验没有测试完整主会话回答、自主派发、记忆提炼或恢复生命周期。
+当前检索对照为已应用的 R-031 实体名称相关性排序，R-028 为直接前序对照，原始 B0 用于累计比较。12 个确认名称族的首批实体 Recall@20 和 MRR@20 均由 0 提高到 1，完整集合及其他结果分组不变；8 个名称族各三次的模型取证由 0/24 提高到 21/24，token 减少 30.62%。1k/10k/50k 查询 p95 最大增幅 5.75%，588 项检查及实际注册工具通过，桌面主会话、后台状态和记忆系统已核验。源码身份与完整结果见[基线索引](baselines.json)及[R-031 应用记录](results/r-031-entity-ranking/application.json)。测量限于实体排序和首批取证，不代表完整主会话、自主执行、提炼及恢复生命周期重测。
 
 [R-023 查询词重要性实验](docs/retrieval-validation.md#r-023-历史任务的查询词重要性排序)使用调用模型同一次工具请求提供的 `queryWeights`，通过排序、模型收益与成本、资源和回归门槛，已正式应用。首次任务 IDF 候选因模型成本保护未通过而未应用，补丁及失败结果保留，不能与当前调用者赋权版混用。
 
 [R-024 直接记忆查询词重要性](docs/retrieval-validation.md#r-024-直接记忆的查询词重要性排序)已按用户明确授权应用并更新当前基线。排序及模型专项正向；10k 候选发现 p95 +11.18% 超过 10% 保护门槛的记录保留，未改写为通过。`memory-query-weights.test.js` 随默认检查验证该能力，应用后 535 项通过，实际注册工具与桌面数据读取核验通过。`memory-query-weight-run.js`、`memory-query-weight-model.js`、`memory-query-weight-scale.js` 分别复现排名、真实模型和三档资源，汇总由 `summarize-memory-query-weights.js` 生成；汇总中的原测量判定与用户授权的应用决定分别保存。
 
-消息证据实验按顺序串行推进。R-025 按用户资源例外授权应用；R-026 至 R-028 均通过各自门槛并应用，当前基线为 R-028。R-029 日期筛选预检已完成，但未触发候选：23/24 次期内决定运行从现有分页找回并引用期内原文；有效性控制中 10/12 次同时引用旧规则和范围内无变更证据。生产代码没有变化。各项从开始时最近实际应用版本比较，完整范围及共用规则见[实验登记](docs/retrieval-validation.md#后续消息证据实验的共用规则)。
+检索实验按顺序串行推进。R-025 按用户资源例外授权应用；R-026 至 R-028 通过各自门槛并应用，R-029 与 R-030 预检后停止。R-031 实体名称排序通过全部门槛并应用，当前基线为 R-031。各项从开始时最近实际应用版本比较，完整范围及共用规则见[实验登记](docs/retrieval-validation.md#后续消息证据实验的共用规则)。
 
 | 顺序 | 实验 | 范围与状态 |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 | 4 | [R-028 未归属原文的邻近上下文读取指引](docs/retrieval-validation.md#r-028-未归属原文的邻近上下文读取指引) | 1/36 → 10/36，+25 pp，bootstrap 95% 下界 +8.33 pp；门槛通过并应用，当前基线 |
 | 5 | [R-029 日期筛选中的范围内证据排序](docs/retrieval-validation.md#r-029-日期筛选中的范围内证据排序) | 预检停止：23/24 次期内决定运行翻页找到并引用目标；10/12 次有效性控制同时引用旧规则与期内无变更证据，未实施候选 |
 | 6 | [R-030 截断相邻原文的全文读取入口](docs/retrieval-validation.md#r-030-截断相邻原文的全文读取入口) | 36 次预检中，24/24 个需补读运行均已有据作答；未观察到漏读，不实施候选；基线保持 R-028 |
+| 7 | [R-031 实体名称与已验证别名的相关性排序](docs/retrieval-validation.md#r-031-实体名称与已验证别名的相关性排序) | 首批实体排序及模型取证正向，质量和资源门槛通过；已应用、桌面核验完成，当前基线 |
 
 R-025 的[代码补丁](candidates/r025-message-preview-ranking.patch)基于 Git `778d851`，已应用到插件；`message-preview-ranking.test.js` 及搜索/关联视图快照随默认检查运行。`message-preview-run.js` 测量实际消息预览和关联视图，`message-preview-model.js` 保存有预算的真实模型取证，`replay-message-preview-model.js` 核对资源调整后的模型输入与来源响应，`message-preview-long-task.js` 分别测量搜索及候选发现。协议和失败测量保留，[原未应用决定](results/r-025-message-ranking/application/pre-authorization-decision.json)与[授权后应用决定](results/r-025-message-ranking/release-decision.json)分开保存。`summarize-message-previews.js RESULT_DIRECTORY reuse` 复现测量汇总并附加实际应用记录，资源判定仍为失败。
 
@@ -51,6 +52,8 @@ R-028 的[生产补丁](candidates/r028-context-guidance.patch)基于 R-027 提�
 R-029 只验证日期筛选中范围外原文的排序是否造成实际证据误用或漏答。`raw-date-range-priority.test.js` 验证首 20 条的候选顺序、分页找回和历史有效性控制；`raw-date-range-priority-model.js` 记录隔离模型预检，`score-raw-date-range-priority.js` 按冻结的来源 ID 判定候选触发门槛，完整有效批次位于忽略的 `results/r-029-date-range-priority/preflight-control-v2/`。旧版无匹配范围内查询词的有效性夹具保留在 `preflight-control/`，不计入预检。R-029 未触发排序候选，R-028 保持当前基线。
 
 R-030 验证相邻原文截断后的全文读取是否需要额外指引。`context-followup.test.js` 核对冷热正文的截断、按原证据 ID 读取全文和支持来源评分；`context-followup-model.js` 从实际 `memory_get` 响应开始记录模型补读，不把缺少锚点引用当作漏读。实验条件及继续门槛见 [R-030 登记](docs/retrieval-validation.md#r-030-截断相邻原文的全文读取入口)，结果保存于忽略的 `results/r-030-context-followup/`。
+
+R-031 的[生产补丁](candidates/r031-entity-ranking.patch)基于 Git `052f632`。`entity-ranking-run.js` 比较名称、有效别名和完整短语排序，核对全量成员及其他组完整响应；`entity-ranking-model.js` 只从实际首批结果取证，保留额度耗尽和不确定结论。`entity-ranking-resources.js` 测量三档实体量，`entity-ranking-fixed-resources.js` 测量既有无实体语料；均保留全部独立进程样本。`run-entity-ranking-profile.js` 检查实际注册工具；`summarize-entity-ranking.js RESULT_DIRECTORY` 汇总质量、用量、资源及行为门槛，拒绝覆盖已有汇总。结果位于忽略的 `results/r-031-entity-ranking/`，桌面与应用状态分别见 `desktop-load.json` 和 `application.json`。
 
 查询词重要性专项由 `query-weight-run.js SOURCE NEW_OUTPUT_DIRECTORY control|candidate explore|confirm` 运行；`query-weight-model.js` 单独测量模型从原始请求生成实际工具参数的效果。`query-weight-scale.js CONTROL CANDIDATE OUTPUT` 固定每档 24 对 AB/BA 独立进程，`query-weight-long-task.js CONTROL CANDIDATE OUTPUT` 固定 24 对、每任务 2,000 条消息；`summarize-query-weights.js RESULT_DIRECTORY` 汇总全部门槛。未传权重的响应一致性、人工赋权排名与实际模型判断分别报告，不推断完整主会话质量或生命周期收益。
 
