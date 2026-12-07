@@ -38,6 +38,7 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 | 3 | [R-027 未归属原文的部分匹配召回](docs/retrieval-validation.md#r-027-未归属原文的部分匹配召回) | 12 个确认来源族 MRR@5 0 → 0.833，通过门槛并应用；R-028 的直接前序对照 |
 | 4 | [R-028 未归属原文的邻近上下文读取指引](docs/retrieval-validation.md#r-028-未归属原文的邻近上下文读取指引) | 1/36 → 10/36，+25 pp，bootstrap 95% 下界 +8.33 pp；门槛通过并应用，当前基线 |
 | 5 | [R-029 日期筛选中的范围内证据排序](docs/retrieval-validation.md#r-029-日期筛选中的范围内证据排序) | 预检停止：23/24 次期内决定运行翻页找到并引用目标；10/12 次有效性控制同时引用旧规则与期内无变更证据，未实施候选 |
+| 6 | [R-030 截断相邻原文的全文读取入口](docs/retrieval-validation.md#r-030-截断相邻原文的全文读取入口) | 36 次预检中，24/24 个需补读运行均已有据作答；未观察到漏读，不实施候选；基线保持 R-028 |
 
 R-025 的[代码补丁](candidates/r025-message-preview-ranking.patch)基于 Git `778d851`，已应用到插件；`message-preview-ranking.test.js` 及搜索/关联视图快照随默认检查运行。`message-preview-run.js` 测量实际消息预览和关联视图，`message-preview-model.js` 保存有预算的真实模型取证，`replay-message-preview-model.js` 核对资源调整后的模型输入与来源响应，`message-preview-long-task.js` 分别测量搜索及候选发现。协议和失败测量保留，[原未应用决定](results/r-025-message-ranking/application/pre-authorization-decision.json)与[授权后应用决定](results/r-025-message-ranking/release-decision.json)分开保存。`summarize-message-previews.js RESULT_DIRECTORY reuse` 复现测量汇总并附加实际应用记录，资源判定仍为失败。
 
@@ -48,6 +49,8 @@ R-027 的[生产补丁](candidates/r027-partial-recall.patch)基于 R-026 提交
 R-028 的[生产补丁](candidates/r028-context-guidance.patch)基于 R-027 提交 `772d235`。`raw-context-guidance.test.js` 随默认检查验证上下文读取、`next` 不变及 route/execute 阻断；`raw-context-guidance.js` 生成新的预检和确认来源族；`raw-context-guidance-model.js` 运行真实模型成对读取，最终控制组和候选逐例数据位于忽略的 `results/r-028-context-guidance/`。`raw-partial-profile-probe.js` 通过实际注册工具读取新 `contextRead` 请求，现有隔离 profile 脚本验证该工具路径。应用结果见[R-028](docs/retrieval-validation.md#r-028-未归属原文的邻近上下文读取指引)。
 
 R-029 只验证日期筛选中范围外原文的排序是否造成实际证据误用或漏答。`raw-date-range-priority.test.js` 验证首 20 条的候选顺序、分页找回和历史有效性控制；`raw-date-range-priority-model.js` 记录隔离模型预检，`score-raw-date-range-priority.js` 按冻结的来源 ID 判定候选触发门槛，完整有效批次位于忽略的 `results/r-029-date-range-priority/preflight-control-v2/`。旧版无匹配范围内查询词的有效性夹具保留在 `preflight-control/`，不计入预检。R-029 未触发排序候选，R-028 保持当前基线。
+
+R-030 验证相邻原文截断后的全文读取是否需要额外指引。`context-followup.test.js` 核对冷热正文的截断、按原证据 ID 读取全文和支持来源评分；`context-followup-model.js` 从实际 `memory_get` 响应开始记录模型补读，不把缺少锚点引用当作漏读。实验条件及继续门槛见 [R-030 登记](docs/retrieval-validation.md#r-030-截断相邻原文的全文读取入口)，结果保存于忽略的 `results/r-030-context-followup/`。
 
 查询词重要性专项由 `query-weight-run.js SOURCE NEW_OUTPUT_DIRECTORY control|candidate explore|confirm` 运行；`query-weight-model.js` 单独测量模型从原始请求生成实际工具参数的效果。`query-weight-scale.js CONTROL CANDIDATE OUTPUT` 固定每档 24 对 AB/BA 独立进程，`query-weight-long-task.js CONTROL CANDIDATE OUTPUT` 固定 24 对、每任务 2,000 条消息；`summarize-query-weights.js RESULT_DIRECTORY` 汇总全部门槛。未传权重的响应一致性、人工赋权排名与实际模型判断分别报告，不推断完整主会话质量或生命周期收益。
 

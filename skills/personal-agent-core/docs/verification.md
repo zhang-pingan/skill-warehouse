@@ -93,3 +93,5 @@ Codex 目录回归覆盖旧目录已经不存在时指定新目录仍续接同�
 `test/evaluation/message-preview-ranking.test.js` 验证任务内完整词和弱片段分级、查询权重、少量命中排序、完整短语与覆盖保护、遮蔽来源、SQLite 二进制 ID 顺序、线程响应及 route/execute 的实际关联输入。`expected/message-previews.json` 固定搜索片段和关联视图，`message-preview-run.js` 对照实际入口，`message-preview-model.js` 记录有预算的真实模型取证，`message-preview-long-task.js` 分别测量长任务搜索和候选发现；结果范围见 [R-025](../test/evaluation/docs/retrieval-validation.md#r-025-任务内消息的强弱词分级与查询词权重排序)。
 
 `raw-relevance.test.js` 核对未归属原文全范围相关性排序、完整短语片段、全量成员与分页、严格及补充名称入围、Unicode/时间/状态/来源筛选、遮蔽与归属变化、单次正文读取和损坏归档；`raw-partial-recall.test.js` 核对至少三词自然语言查询只缺一个完整词时的入围、标识符和双词排除、严格结果优先、解释字段、分页及 route/execute 阻止原文直接成为执行目标。`raw-context-guidance.test.js` 核对未归属原文的 `contextRead` 使用匹配的 `evidenceId` 和项目范围、保留既有 `next`，并验证路由/执行仍被阻止。`raw-date-range-priority.test.js` 核对范围内任务活动、范围外旧匹配、首屏顺序、原有翻页和旧规则有效性控制。R-026 至 R-029 的成对测量与真实模型记录见[检索评测记录](../test/evaluation/docs/retrieval-validation.md#r-026-未归属原文的相关性排序与片段展示)及对应实验章节。
+
+`context-followup.test.js` 验证相邻长原文的可见范围、冷热正文按证据 ID 读取全文、任务及项目范围，以及单条有效来源的引用评分。`context-followup-model.js` 从实际上下文响应开始测量补读；使用隔离 profile、合成数据库及只读工具，不派发 worker。[R-030 登记](../test/evaluation/docs/retrieval-validation.md#r-030-截断相邻原文的全文读取入口)保存预检条件、停止条件及测量范围。
