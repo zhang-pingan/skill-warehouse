@@ -21,6 +21,8 @@ Local Cordis plugin for historical task recall, source-backed memory, persistent
 | [验证](docs/verification.md) | 插件检查、性能基准与 Harness 集成探针 |
 | [评测体系](test/evaluation/README.md) | 评测文档、运行方法、语料、评分与结果入口 |
 
+进行中的设计讨论：[私人助理主动性方案](docs/proactivity/proactivity-plan.md)，记录待讨论项和已确认设计，尚未实施。
+
 ## History and memory
 
 Importers read all eligible DSH and enabled Codex history into a staged message manifest. Injected context, private reasoning and this plugin's analysis sessions are excluded. A recorded native AI analysis identifies historical tasks, including noncontiguous continuation and shared messages. The Host verifies complete ownership before atomically publishing tasks, original evidence and indexes. Missing, repeated or unknown message IDs produce specific feedback and retry the current chunk within `memoryExtractionRetryLimit`; rejected drafts leave the task directory and assignments unchanged. Unresolved messages stay visible in coverage and are reconsidered when new conversation context arrives; unchanged sessions are not repeatedly analyzed. Final reconciliation can merge new duplicate drafts into another new draft or an existing task; it never removes a published task ID. Invalid merge identities receive the allowed source and target IDs for repair. Invalid results do not advance the published revision. A Codex import write failure retains the chunk cursor for an idempotent retry instead of skipping failed inputs.
