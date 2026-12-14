@@ -17,6 +17,7 @@
 | `objective` | 非空 `TEXT NOT NULL` | 关注对象、问题与目的 |
 | `data_scopes_json` | 非空 JSON 数组，`TEXT NOT NULL` | 来源、筛选范围及首次读取要求 |
 | `conditions` | 非空 `TEXT NOT NULL` | 值得跟进的条件与排除条件，自然语言表达 |
+| `review_schedule_json` | JSON 对象或 SQL `NULL`，`TEXT NULL` | [定期复查规则](#定期复查规则)，为空时不安排固定时点的复查 |
 | `follow_up_json` | JSON 对象，`TEXT NOT NULL` | 允许的跟进行为与限制 |
 | `presentation_rules_json` | JSON 对象，`TEXT NOT NULL` | 策略级主动呈现规则，保存下文定义的完整规范化对象 |
 | `state` | `TEXT NOT NULL`，限定 `candidate / active / paused / ended` | 策略业务状态 |
@@ -56,9 +57,9 @@
 
 ### 允许行为与依据
 
-`followUp` 为 `{allowed: string[], limits: string[]}`。`allowed` 非空，保存用户允许的核实、建议或具体跟进行为；`limits` 可空，保存对象、操作和交付限制。两者采用自然语言，具体执行仍通过现有 Task 与工具权限机制。主会话依用户实际委托整理，不能自动把“留意异常”扩为修改系统、发布或对外发送消息。
+`followUp` 为 `{allowed: string[], limits: string[]}`。`allowed` 非空，保存用户允许的核实、建议或具体跟进行为。`limits` 可空，保存对象、操作和交付限制。首版保留自然语言约定，不增加按操作类型和目标配置的授权清单。主会话根据用户实际委托判断范围，不能将“留意异常”自动扩为修改系统、发布或对外发送消息。执行时的职责分工见[第 7 项](proactivity-plan.md#第七项讨论)。
 
-`basis` 为 `{proposalRefs: SourceRef[], authorityRefs: SourceRef[]}`。`SourceRef` 包含来源类别、已有稳定定位字段和必要原文摘录，沿用已有会话消息、证据或外部记录的引用方式。`authorityRefs` 只接受实际用户指令或采纳消息；简短的“同意”要同时引用所采纳的具体建议。服务端根据调用上下文核对引用身份和摘录，不接受模型填入的 `approved: true` 代替用户依据。
+`basis` 为 `{proposalRefs: SourceRef[], authorityRefs: SourceRef[]}`。`SourceRef` 包含来源类别、已有稳定定位字段和必要原文摘录，沿用已有会话消息、证据或外部记录的引用方式。`authorityRefs` 只接受实际用户指令或采纳消息。服务端按[主会话输入来源识别](proactivity-plan.md#主会话输入来源识别)核对实际作者、消息和摘录。内部输入可以引用已生效的委托，其自身不能成为新的授权依据。模型填入的 `approved: true` 不代表用户决定。
 
 | `SourceRef.kind` | 定位字段 | 用途 |
 | --- | --- | --- |
@@ -73,6 +74,14 @@
 候选是值得用户决定的建议，高价值判断应在创建之前完成。一般线索保留在来源与分析记录中，不以大量候选替代后台筛选，也不依赖通知频率隐藏低价值记录。第 5.2 项细化[后台候选准入](proactivity-plan.md#高门槛候选准入)，第 8 项另定呈现方式。
 
 上述校验核对来源和结构。主会话结合当前请求和上下文自主判断是否使用关注策略落实意图，与 Task 的意图识别方式一致；后台从允许的数据中发现潜在关注价值，主会话历史也是分析来源。后台发现 Agent 输出候选建议，Host 校验后调用共享服务保存；主会话也负责呈现已有候选并处理用户决定。第 7 项进一步确定执行时如何核对策略与具体目标。引用到的数据本身不取得管理策略的权限，启用、扩大范围或允许行为的操作仍须有用户意图及适用委托或有身份的管理操作作为依据。
+
+### 定期复查规则
+
+主会话根据用户委托识别是否需要定期核对业务条件。`reviewSchedule` 可省略，默认 `null`。有约定时复用[策略级呈现规则](#策略级呈现规则)中 `schedule` 的时点、星期和时区格式与校验。只要求定时汇总时不推断出额外复查，复查时点本身也不授予通知权限。
+
+例如“每天 9 点检查日报是否收到，10 点统一汇报”将 `reviewSchedule.times` 设为 `["09:00"]`，`presentationRules.schedule.times` 设为 `["10:00"]`，两者分别保存适用的星期和时区。“每天 9 点还没收到日报就提醒我”则同时约定 09:00 复查和满足条件时提醒。需要判断的日报范围与截止条件记入 `conditions`。
+
+创建、修改和采纳时沿用现有策略写 action。`changes.reviewSchedule` 省略时保留原值，提供完整对象时替换，显式 `null` 取消定期复查。Host 在策略生效时按[第 6.1 项](proactivity-plan.md#定期复查的调度与续接)计算首次复查时间。候选仅保存建议规则。调整复查时点不重置来源进度，不修改呈现规则或已有 Task。
 
 ### 策略级呈现规则
 
@@ -109,12 +118,12 @@ Host 计算开关、时间、星期、时区与免打扰约束；发现 Agent �
 | action | 主要参数 | 返回及行为 |
 | --- | --- | --- |
 | `list_strategies` | `states?`、`query?`、`source?`、`offset?`、`limit?` | 返回摘要、修订计数、总数及下一页信息；未传状态时列出全部状态，便于识别已结束的同类策略 |
-| `get_strategy` | `strategyId` | 返回完整当前策略、`revision`、`effective`、来源可用性、已有读取覆盖摘要及按当前全局设置解析的呈现规则；不存在返回 `null` |
+| `get_strategy` | `strategyId` | 返回完整当前策略、`revision`、`effective`、来源可用性、已有读取覆盖摘要、只读的下一次定期复查时间 `nextReviewAt` 及当前生效的呈现规则。不存在返回 `null` |
 | `create_strategy` | `requestId`、完整 `definition`、`state`、`basis` | 只允许初始 `candidate / active`；校验后返回保存结果与解析后的首次读取要求 |
 | `update_strategy` | `requestId`、`strategyId`、`expectedRevision`、`changes`、`basis` | 修改内容，保留当前状态；返回新内容、修订计数和受影响的数据范围 |
-| `transition_strategy` | `requestId`、`strategyId`、`expectedRevision`、`targetState`、`basis`、`reason?`、`changes?` | 按已确认状态机转换；启用或重新启用时允许原子更新范围、有效期及呈现规则 |
+| `transition_strategy` | `requestId`、`strategyId`、`expectedRevision`、`targetState`、`basis`、`reason?`、`changes?` | 按已确认状态机转换；启用或重新启用时允许原子更新范围、有效期、定期复查及呈现规则 |
 
-`definition` 包含 `name / objective / dataScopes / conditions / followUp / presentationRules / startsAt / endsAt / endCondition`。首次创建时 `name / objective / dataScopes / conditions / followUp` 必填，三个可选有效期字段默认 `null`，`presentationRules` 省略或为 `null` 时解析为上文的默认对象。用户不用填写表单：当前意图对应的策略字段由主会话整理，后台推断的候选字段由发现结果提供，两者使用相同的服务校验。`state` 与 `basis` 独立于内容，避免通过内容更新绕过转换检查。
+`definition` 包含 `name / objective / dataScopes / conditions / reviewSchedule / followUp / presentationRules / startsAt / endsAt / endCondition`。首次创建时 `name / objective / dataScopes / conditions / followUp` 必填，`reviewSchedule` 和三个可选有效期字段默认 `null`，`presentationRules` 省略或为 `null` 时解析为上文的默认对象。用户不用填写表单：当前意图对应的策略字段由主会话整理，后台推断的候选字段由发现结果提供，两者使用相同的服务校验。`state` 与 `basis` 独立于内容，避免通过内容更新绕过转换检查。
 
 `changes` 只允许上述内容字段；未出现的字段保持原值，可空字段以 `null` 清空。数组按完整新值替换，数据范围通过 `scopeId` 识别保留、新增和移除项。未知字段或非法组合直接报错，不默默忽略。暂停、结束的策略修改内容后仍保持原状态；明确重新启用使用转换 action。拒绝无意义的同状态转换，无变更的内容更新返回当前值且不增加修订计数。
 
@@ -126,7 +135,7 @@ Host 计算开关、时间、星期、时区与免打扰约束；发现 Agent �
 
 更新和转换比较 `expectedRevision`，不匹配则返回当前修订计数，要求先读取新内容。创建以 1 开始，每次有效修改或状态转换递增；读取进度变化不增加策略修订计数。在同一事务内提交策略记录、变更事件和请求回执，原有任务路由、任务状态及外部查询参数不改变。
 
-工具结果卡片复用现有工具呈现方式，展示名称、状态、关注范围、允许行为、呈现规则和生效情况；创建与更新结果同时说明首次读取模式或受影响范围。呈现关闭与策略暂停分别显示，继承全局时间与明确约定时间也分别说明。候选明确显示尚未生效；有不可用来源时展示具体原因。读取覆盖不可得时标为未知，不能渲染为已处理完成。
+工具结果卡片复用现有工具呈现方式，展示名称、状态、关注范围、允许行为、定期复查约定和下次复查时间、呈现规则及生效情况；创建与更新结果同时说明首次读取模式或受影响范围。呈现关闭与策略暂停分别显示，继承全局时间与明确约定时间也分别说明。候选明确显示尚未生效；有不可用来源时展示具体原因。读取覆盖不可得时标为未知，不能渲染为已处理完成。
 
 记忆页面增加“关注策略”数据类型，通过 Host 复用上述列表与详情查询服务，展示四种状态并支持关键词、状态及来源筛选。页面仅提供查看及证据、进度、呈现和 Task 的关联入口，业务写操作继续由主会话完成，详见[第 9.2 项查看入口](proactivity-plan.md#记忆页面的关注策略查看入口)。策略不进入记忆全文索引，现有记忆索引重建不清理策略或相关业务记录。
 
@@ -140,6 +149,7 @@ Host 计算开关、时间、星期、时区与免打扰约束；发现 Agent �
 | 条件修改 | 保留已完成进度，尚未处理的数据按新条件判断 |
 | 范围扩展或缩小 | 原覆盖仍可复用；新增部分独立初始化，移除部分停止读取，不用旧进度跳过新增部分 |
 | 允许行为变化 | 新跟进决定使用当前允许行为，不自动重新执行历史命中事项，不直接改变已有 Task |
+| 定期复查规则变化 | 仅重算相关复查时间，保留独立的来源进度和未完成判断。旧批次不能覆盖新安排 |
 | 呈现规则变化 | 保留发现进度与具体工作，重新计算或复核尚未交付的信息；已呈现和已撤回记录不自动重新排队 |
 | 用户要求历史补查 | 按具体工作规则由主会话直接查询或使用 Task，记录策略 ID、修订计数和补查范围，不倒退长期策略进度 |
 
