@@ -46,6 +46,10 @@ Codex 开关联动回归使用 `node --test test/codex-enablement.test.js`，覆
 
 ## 执行选择与续接
 
+`node --test test/execution-pagination.test.js test/execution-flow.test.js` 使用隔离合成历史和模拟模型、原生适配器验证分页及正常续接。分页回归覆盖 route/execute、关闭语义关联与 0.99 模拟置信度、跨首页末页同名、直接非零 offset、非首页无匹配或空页、完整首页、首批单名称全范围核验、显式任务 ID 和明确新建；阻断时核对任务、执行、outbox、来源关联及模拟派发均未新增。带权与等权查询分别按 50 条和 17 条翻页，核对原始候选 ID 与顺序等于同条件完整查询，保留项目与来源筛选、正确终止，并排除执行设置透传。这些普通回归不调用真实模型或 worker，也不读写日常数据。
+
+同一 Codex 会话的多任务用例核对完整首页澄清、截断首页和非首页阻断，以及越界页的原生会话兜底不能绕过检查；同时保留显式 `sessionTaskId`、未导入历史的原生会话和单任务完整首页续接。route 和 execute 在阻断或澄清时均验证没有任务、执行或来源关联写入，也没有原生适配器调用。
+
 项目关联回归核对 DSH/Codex 新任务在指定新目录派发、历史来源保留，以及显式项目冲突不留下新 Task。`test/evaluation/check-tool-output.js CHECKOUT NEW_OUTPUT_DIRECTORY` 通过真实 Harness 工具执行管线检查对象、空列表和 `null`；旧对象限定作为负向对照，生产返回声明必须接收合法结果。
 
 `test/dsh-startup.test.js` 验证原生名称拒绝后同一 Task 可重试、失败记录不会被恢复成虚假会话、真实缺失会话仍阻塞，以及未知启动保留租约。受理后关联写入失败的用例核对原生终态补回关联与结果；身份冲突不生成证据或完成执行。

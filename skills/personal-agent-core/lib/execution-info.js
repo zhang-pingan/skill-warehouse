@@ -32,8 +32,9 @@ export function explainExecutionResolution(result, discovery, args, config) {
   if (result.clarificationRequired) next.push({ action: 'clarify', candidateIds: (result.candidates ?? []).map(item => item.candidateId) })
   else if (result.blocked) {
     if (coverage?.nextOffset !== null && coverage?.nextOffset !== undefined) next.push({ kind: 'search-candidates', request: {
-      action: 'route', objective: args.objective, ...(args.query ? { query: args.query } : {}), offset: coverage.nextOffset,
-      ...Object.fromEntries(['projectId','sourceSystem','limit','taskId','sessionTaskId','sessionId','intent','sessionAction'].filter(key => args[key] !== undefined).map(key => [key, args[key]])) } })
+      action: 'route',
+      ...Object.fromEntries(['query','queryWeights','objective','projectId','sourceSystem','limit','taskId','sessionTaskId','sessionId','intent','sessionAction'].filter(key => args[key] !== undefined).map(key => [key, args[key]])),
+      offset: coverage.nextOffset } })
     for (const lead of coverage?.supplementary?.slice(0, 3) ?? []) next.push({ kind: 'read-source', request: detail({ action: 'memory_get', historyMessageId: lead.historyMessageId ?? lead.id }) })
     for (const candidate of summary.filter(item => item.sessionTaskId).slice(0, 1)) next.push({ kind: 'read-task', request: detail({ action: 'memory_get', sessionTaskId: candidate.sessionTaskId }) })
     if (association.status === 'failed' || association.status === 'invalid') next.push({ action: 'retry-association-after-recovery', code: result.code })

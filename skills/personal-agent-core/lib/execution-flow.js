@@ -60,16 +60,16 @@ async function resolveIntent(service, args, { agent, signal, preview }, recordDi
   let target = qualified[0] ?? null
   const hasSupplementary = (discovery.coverage.supplementaryTotal ?? discovery.coverage.supplementary.length) > 0
   if (!target && (explicit || args.intent === 'continue' || args.sessionAction === 'continue')) {
-    return blocked('EXECUTION_TARGET_NOT_FOUND','尚未定位到要继续的工作，请按来源会话或原文补查；不会另开 worker。',null,{coverage:discovery.coverage})
+    return blocked('EXECUTION_TARGET_NOT_FOUND','尚未定位到要继续的工作，请核对候选与来源原文，指定 taskId 或 sessionTaskId 后执行；不会另开 worker。',null,{coverage:discovery.coverage})
   }
-  if (discovery.coverage.truncated && !args.taskId && !args.sessionTaskId && (target || args.intent !== 'new')) {
+  if (!discovery.coverage.candidateRangeComplete && !args.taskId && !args.sessionTaskId && (target || args.intent !== 'new')) {
     const name = qualified.length === 1 && target?.analysisSessionId && target.sessionTaskId && target.sessionId
       && !hasSupplementary ? exactContinuationName(args) : null
     const confirmed = name && await service.readQuery('verify-exact-continuation', {
       name, projectId:args.projectId, sourceSystem:args.sourceSystem,
       target:{ taskId:target.taskId, sessionTaskId:target.sessionTaskId, sessionRefId:target.sessionRefId, contextVersion:target.contextVersion },
     }, { signal })
-    if (!confirmed) return blocked('EXECUTION_DISCOVERY_INCOMPLETE','候选结果尚未查全，请分页补查并指定 taskId 或 sessionTaskId 后执行。',null,{coverage:discovery.coverage})
+    if (!confirmed) return blocked('EXECUTION_DISCOVERY_INCOMPLETE','当前页未覆盖完整候选范围，请核对候选与来源原文，指定 taskId 或 sessionTaskId 后执行。',null,{coverage:discovery.coverage})
     discovery.coverage.exactNameVerified = true
   }
   if (!target && args.intent !== 'new' && (discovery.coverage.truncated || discovery.coverage.sessionsPending || hasSupplementary || discovery.coverage.errors.length)) {

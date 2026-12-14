@@ -92,7 +92,7 @@ export function verifyExactContinuation(service, { name, projectId = null, sourc
   return true
 }
 
-/** Return source identities, relevant messages and coverage without acquiring any native session. */
+/** Return source identities and page coverage; candidateRangeComplete excludes skipped earlier candidates. No native session is acquired. */
 export function discoverExecutionTargets(service, args = {}) {
   const db = service.database.db
   const limit = Math.min(service.config.routeCandidateLimit, Math.max(1, args.limit ?? service.config.routeCandidateLimit))
@@ -215,6 +215,7 @@ export function discoverExecutionTargets(service, args = {}) {
   }
   const truncated = rows.length > limit || (history ? history.scopeTotal > offset + limit : historical.length > limit)
   const coverage = { ...service.ledger.history.coverage(), candidateLimit:limit,offset, truncated,
+    candidateRangeComplete: offset === 0 && !truncated,
     supplementary:history?.supplementary ?? [], supplementaryTotal: history?.supplementaryTotal ?? 0,
     supplementaryHasMore: history?.supplementaryHasMore ?? false,
     nextOffset: truncated || history?.supplementaryHasMore ? offset + limit : null,
