@@ -1,4 +1,5 @@
 import { sha256, stableId } from './ids.js'
+import { executionBindingMatches, historyBindingKey, nativeBindingMatches } from './memory-project-scope.js'
 
 /** Keep explicit bindings, missing keys and executor links independent across reader and writer snapshots. */
 function bindingStamp(db, target, triggerId = null) {
@@ -6,9 +7,12 @@ function bindingStamp(db, target, triggerId = null) {
   const taskId = target.taskId ?? null
   const historyId = target.sessionTaskId ?? null
   const native = ref && db.prepare('SELECT system,external_id FROM session_refs WHERE session_ref_id=?').get(ref)
-  const sources = ref && db.prepare(`SELECT rowid,source_key,task_id,session_ref_id,session_task_id,context_version,updated_at
-    FROM task_sources WHERE source_key=? OR ${historyId ? 'source_key=?' : "(session_ref_id=? AND source_key LIKE 'history:%')"}
-    ORDER BY source_key`).all(`session:${ref}`,historyId ? `history:${historyId}` : ref)
+  const origin = target.historySessionRefId ?? ref
+  const sources = db.prepare(`SELECT rowid,source_key,task_id,session_ref_id,session_task_id,context_version,updated_at
+    FROM task_sources WHERE task_id=? OR source_key IN ('session:'||?,'session:'||?,'history:'||?)
+      ${historyId ? '' : "OR (session_ref_id=? AND source_key LIKE 'history:%')"}
+      OR source_key IN (SELECT 'session:'||session_ref_id FROM task_sources WHERE task_id=?)
+    ORDER BY source_key`).all(taskId,ref,origin,historyId,...(historyId ? [] : [ref]),taskId)
   const history = ref && db.prepare(`SELECT session_task_id,session_ref_id,context_version FROM session_tasks
     WHERE ${historyId ? 'session_task_id' : 'session_ref_id'}=? ORDER BY session_task_id`).all(historyId ?? ref)
   const executors = db.prepare(`SELECT rowid,task_id,session_ref_id,attached_at FROM task_sessions
@@ -29,7 +33,9 @@ export function observeExecutionTarget(db, target, triggerId = null) {
 
 /** Advance the expected identity only inside the transaction that made the planned association. */
 export function acceptExecutionTarget(service, args, target) {
-  args._executionAdmission.target = observeExecutionTarget(service.database.db,target,args._triggerId)
+  const accepted = observeExecutionTarget(service.database.db,target,args._triggerId)
+  assertExecutionTargetScope(service,args,accepted)
+  args._executionAdmission.target = accepted
 }
 
 /* A new thread must not silently take over a different Task's native or historical session. */
@@ -48,13 +54,25 @@ export function executionTargetConflict(service, args, target) {
   const requested = args._executionScope ?? args
   const conflict = (code, reason) => ({ blocked: true, code, reason, target })
   const task = target.taskId ? service.ledger.getTask(target.taskId) : null
-  const linked = target.sourceKey && db.prepare('SELECT task_id FROM task_sources WHERE source_key=?').get(target.sourceKey)
+  const linked = target.sessionTaskId
+    ? db.prepare(`SELECT l.task_id FROM session_tasks h JOIN task_sources l ON l.source_key=${historyBindingKey('h')}
+        WHERE h.session_task_id=? AND h.session_ref_id=? AND l.session_ref_id=h.session_ref_id
+          AND (l.session_task_id=h.session_task_id OR l.source_key='session:'||h.session_ref_id)`)
+      .get(target.sessionTaskId,target.historySessionRefId ?? target.sessionRefId)
+    : target.sourceKey && db.prepare('SELECT task_id FROM task_sources WHERE source_key=?').get(target.sourceKey)
   if (target.bindingStamp && bindingStamp(db,target,args._triggerId) !== target.bindingStamp
     || linked && linked.task_id !== target.taskId
     || target.sourceKey?.startsWith('history:') && !linked && target.taskId
     || target.taskId && !task) {
     return conflict('EXECUTION_TARGET_CHANGED', '任务、原生会话或来源绑定已变化，请重新查询；不会改绑或创建替代任务。')
   }
+  // Check the selected source and the actual executor separately when a fork keeps its original history.
+  const valid = db.prepare(`WITH selected(task_id,ref,origin) AS (VALUES(?,?,?))
+    SELECT 1 FROM selected x LEFT JOIN tasks t USING(task_id)
+    WHERE ${nativeBindingMatches('x.task_id','x.ref')} AND ${nativeBindingMatches('x.task_id','x.origin')}
+      AND (x.task_id IS NULL OR ${executionBindingMatches('t')})`)
+    .get(target.taskId ?? null,target.sessionRefId ?? null,target.historySessionRefId ?? null)
+  if (!valid) return conflict('EXECUTION_SCOPE_CONFLICT', '目标已交接或与原生会话绑定冲突，请重新选择当前任务。')
   if (requested.projectId != null) {
     const projectId = task ? task.projectId : db.prepare(`SELECT p.project_id FROM session_refs s
       JOIN project_locations p ON p.canonical_path=s.cwd WHERE s.session_ref_id=?`).get(target.sessionRefId ?? null)?.project_id

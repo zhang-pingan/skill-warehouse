@@ -7,12 +7,13 @@ const protectedRows=db=>Object.fromEntries(['tasks','task_sources','task_session
  .map(table=>[table,db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]))
 function mockNative(s,cwd){
  const calls=[]
+ let turns=0
  s.flags.set('routing.resume',true)
  s.adapter.request=async(method,params)=>{
   calls.push({method,params})
   if(method==='thread/read')return {thread:{id:params.threadId,cwd,turns:[],status:{type:'idle'}}}
   if(method==='thread/resume')return {cwd,runtimeWorkspaceRoots:[cwd],thread:{id:params.threadId,cwd,turns:[],status:{type:'idle'}}}
-  if(method==='turn/start')return {thread:{id:params.threadId},turn:{id:'scope-test-turn',status:'inProgress'}}
+  if(method==='turn/start')return {thread:{id:params.threadId},turn:{id:++turns===1?'scope-test-turn':'scope-test-turn-'+turns,status:'inProgress'}}
   throw new Error('Unexpected simulated native operation '+method)
  }
  return calls
@@ -151,7 +152,7 @@ const operator = {codexMutationAuthority:true}
 const nativeRequest = (row, requestId) => ({action:'execute',requestId,objective:'invoice '+row.id,
   sourceSystem:row.system,projectId:row.projectId,intent:'continue',mutatesWorkspace:false})
 
-check('forking an imported target keeps the original history owner when its directory moves',async({s,l,db,sql,rows:{AC,BC}})=>{
+async function completedFork({s,l,db,sql,rows:{AC}},objective='invoice AC'){
   sql('DELETE FROM task_sessions WHERE session_ref_id=?',AC.ref)
   s.flags.set('routing.fork',true)
   const calls=mockNative(s,AC.cwd),request=s.adapter.request
@@ -164,7 +165,7 @@ check('forking an imported target keeps the original history owner when its dire
     if(method==='thread/read')result.thread.turns=[{id:'previous',status:'completed'}]
     return result
   }
-  const fork=await s.operate({...nativeRequest(AC,'fork'),sessionTaskId:AC.id,sessionAction:'fork'},operator)
+  const fork=await s.operate({...nativeRequest(AC,'fork'),objective,sessionTaskId:AC.id,sessionAction:'fork'},operator)
   assert.equal(fork.taskSubmitted,true)
   assert.deepEqual(calls.map(x=>x.method),['thread/read','thread/read','thread/resume','thread/fork','turn/start'])
   assert.equal(calls.at(-1).params.threadId,'child')
@@ -172,8 +173,14 @@ check('forking an imported target keeps the original history owner when its dire
   assert.deepEqual(Object.fromEntries(l.getTask(fork.taskId).sessions.map(x=>[x.externalId,x.relation])),{AC:'fork_source',child:'executor'})
   assert.equal(db.prepare("SELECT task_id FROM task_sources WHERE source_key='history:AC'").get().task_id,fork.taskId)
   s.projectCodexNotification({method:'turn/completed',params:{threadId:'child',turn:{id:'scope-test-turn',status:'completed'}}})
-  l.upsertSession({system:'codex',externalId:AC.id,cwd:BC.cwd})
   calls.length=0
+  return {taskId:fork.taskId,calls}
+}
+
+check('forking an imported target keeps the original history owner when its directory moves',async fixture=>{
+  const {s,l,db,rows:{AC,BC}}=fixture
+  const {calls}=await completedFork(fixture)
+  l.upsertSession({system:'codex',externalId:AC.id,cwd:BC.cwd})
   const before=protectedRows(db)
   for(const action of ['route','execute']){
     const result=await s.operate({...nativeRequest(BC,'moved'),action,sessionId:AC.id},operator)
@@ -399,4 +406,479 @@ check('an explicit historical source retains the original worker when the ledger
     assert.equal(route.target.sessionId,AC.id)
   }
   assert.deepEqual(calls.map(x=>[x.method,x.params.threadId]),[['thread/read',AC.id],['thread/read',AC.id]])
+})
+
+for(const selected of ['task','filtered task','text','original history','original session']){
+  check('after a Codex fork route and execute select the same session by '+selected,async fixture=>{
+    const {s,db,rows:{AC}}=fixture
+    const objective='Fork AC'
+    const {taskId,calls}=await completedFork(fixture,objective)
+    const identity={task:{taskId,sourceSystem:undefined},'filtered task':{taskId},text:{query:objective},
+      'original history':{sessionTaskId:AC.id},'original session':{sessionId:AC.id}}[selected]
+    const expected=selected.startsWith('original')?AC.id:'child'
+    const args={...nativeRequest(AC,'resume-fork'),objective,...identity}
+    const route=await s.operate({...args,action:'route'},operator)
+    assert.equal(route.decision.action,'continue')
+    assert.equal(route.target.sessionId,expected)
+    assert.equal(route.target.taskId,taskId)
+    const result=await s.operate(args,operator)
+    assert.equal(result.taskSubmitted,true)
+    assert.equal(result.threadId,expected)
+    assert.equal(result.taskId,taskId)
+    assert.deepEqual(calls.map(x=>[x.method,x.params.threadId]),['thread/read','thread/read','thread/read','thread/resume','turn/start'].map(method=>[method,expected]))
+    const original=db.prepare("SELECT task_id,session_ref_id FROM task_sources WHERE source_key='history:AC'").get()
+    assert.deepEqual([original.task_id,original.session_ref_id],[taskId,AC.ref])
+  })
+}
+
+function nativeTask({l,f,projects},id,objective,state='open',project='empty'){
+  const projectId=projects[project],cwd=f.root+'/'+project
+  const {sessionRefId:ref}=l.upsertSession({system:'codex',externalId:id,cwd,sourceKind:'app_server_thread',durability:'durable'})
+  const {taskId}=l.createTask({objective,projectId,state,acceptance:['Verify'],sourceKey:'native:'+id})
+  l.attachTaskSession(taskId,ref,{relation:'executor'})
+  return {taskId,ref,id,cwd,projectId,system:'codex'}
+}
+
+const pin=(sql,ref,taskId)=>sql("INSERT INTO task_sources VALUES(?,?,?,NULL,NULL,'[]',?)",'session:'+ref,taskId,ref,'2026-11-15T00:00:00Z')
+
+for(const by of ['taskId','sessionId','sessionId first page']){
+  check('completed Task successor remains reachable by '+by+' without reviving its parent',async fixture=>{
+    const {s,db,l}=fixture
+    const parent=nativeTask(fixture,'followup','invoice followup','completed')
+    const calls=mockNative(s,parent.cwd)
+    const start=await s.operate({...nativeRequest(parent,'create-successor'),taskId:parent.taskId},operator)
+    assert.equal(start.taskSubmitted,true)
+    assert.notEqual(start.taskId,parent.taskId)
+    assert.equal(l.getTask(start.taskId).parentTaskId,parent.taskId)
+    s.projectCodexNotification({method:'turn/completed',params:{threadId:parent.id,turn:{id:'scope-test-turn',status:'completed'}}})
+    calls.length=0
+    const before=protectedRows(db)
+    const args=nativeRequest(parent,'resume-successor')
+    for(const action of ['route','execute']){
+      const old=await s.operate({...args,action,taskId:parent.taskId,requestId:'superseded'},operator)
+      assert.equal(old.code,'EXECUTION_SCOPE_CONFLICT')
+      const later=await s.operate({...args,action,sessionId:parent.id,limit:1,offset:1,requestId:'later'},operator)
+      assert.equal(later.code,'EXECUTION_DISCOVERY_INCOMPLETE')
+    }
+    assert.deepEqual(protectedRows(db),before)
+    assert.deepEqual(calls,[])
+    const ids=by==='taskId'?{taskId:start.taskId}:{sessionId:parent.id,...(by==='sessionId first page'?{limit:1}:{})}
+    const route=await s.operate({...args,...ids,action:'route'},operator)
+    assert.equal(route.decision.action,'continue')
+    assert.equal(route.target.taskId,start.taskId)
+    assert.deepEqual(route.coverage.lanes.ledger,{returned:1,hasMore:false,nextOffset:null})
+    assert.equal(route.coverage.candidateRangeComplete,true)
+    const resumed=await s.operate({...args,...ids},operator)
+    assert.equal(resumed.taskSubmitted,true)
+    assert.equal(resumed.taskId,start.taskId)
+    assert.deepEqual(calls.filter(x=>x.method==='turn/start').map(x=>x.params.threadId),[parent.id])
+    assert.equal(l.getTask(parent.taskId).state,'completed')
+    assert.ok(l.getTask(parent.taskId).sessions.some(x=>x.externalId===parent.id && x.relation==='executor'))
+    assert.equal(db.prepare('SELECT task_id FROM task_sources WHERE source_key=?').get('session:'+parent.ref).task_id,start.taskId)
+    assert.equal(protectedRows(db).tasks.length,before.tasks.length)
+  })
+}
+
+for(const position of ['first','last'])check('ineligible executor sorted '+position+' is absent before paging and ambiguity',async fixture=>{
+  const {s,sql,db,rows:{BC}}=fixture
+  const objective='invoice audit process'
+  const bad=nativeTask(fixture,'wrong',objective),good=nativeTask(fixture,'valid',objective)
+  pin(sql,bad.ref,BC.taskId)
+  sql('UPDATE tasks SET updated_at=? WHERE task_id=?',position==='first'?'2099-01-01':'2000-01-01',bad.taskId)
+  const calls=mockNative(s,good.cwd)
+  const args={...nativeRequest(good,'page-valid'),objective,query:objective}
+  for(const page of [{limit:1},{limit:2},{},{limit:1,offset:1}]){
+    const first=!page.offset
+    const input={...args,...page}
+    const {candidates,coverage}=await s.readQuery('discover',input)
+    assert.deepEqual(candidates.map(x=>x.taskId),first?[good.taskId]:[])
+    assert.deepEqual(coverage.lanes.ledger,{returned:first?1:0,hasMore:false,nextOffset:null})
+    assert.deepEqual([coverage.truncated,coverage.nextOffset,coverage.candidateRangeComplete],[false,null,first])
+    const route=await s.operate({...input,action:'route'},operator)
+    if(first)assert.equal(route.target.taskId,good.taskId)
+    else assert.equal(route.code,'EXECUTION_TARGET_NOT_FOUND')
+  }
+  const result=await s.operate({...args,limit:1},operator)
+  assert.equal(result.taskSubmitted,true)
+  assert.deepEqual(calls.filter(x=>x.method==='turn/start').map(x=>x.params.threadId),[good.id])
+  assert.ok(calls.every(x=>x.params.threadId===good.id))
+  calls.length=0
+  const other=nativeTask(fixture,'second',objective)
+  const before=protectedRows(db)
+  for(const action of ['route','execute']){
+    const both=await s.operate({...args,requestId:'both',action,limit:2},operator)
+    assert.equal(both.code,'EXECUTION_TARGET_AMBIGUOUS')
+    assert.deepEqual(new Set(both.candidates.map(x=>x.taskId)),new Set([good.taskId,other.taskId]))
+    for(const offset of [0,1]){
+      const page=await s.operate({...args,requestId:'incomplete-'+offset,action,offset,limit:1},operator)
+      assert.equal(page.code,'EXECUTION_DISCOVERY_INCOMPLETE')
+      assert.deepEqual(page.coverage.lanes.ledger,{returned:1,hasMore:!offset,nextOffset:offset?null:1})
+      assert.deepEqual([page.coverage.truncated,page.coverage.nextOffset,page.coverage.candidateRangeComplete],[!offset,offset?null:1,false])
+    }
+  }
+  assert.deepEqual(calls,[])
+  assert.deepEqual(protectedRows(db),before)
+})
+
+check('exact-name verification checks the fork source separately from the executor and ignores only ineligible competitors',async fixture=>{
+  const {s,sql,db,rows:{AC,BC}}=fixture
+  const {taskId,calls}=await completedFork(fixture)
+  const name='Cobalt audit'
+  sql('UPDATE session_tasks SET title=?,goal=? WHERE session_task_id=?',name,name,AC.id)
+  sql(`INSERT INTO session_tasks(session_task_id,session_ref_id,title,goal,summary,state,context_version)
+    VALUES('extra',?,'unrelated','unrelated','','open','v')`,AC.ref)
+  const competitor=nativeTask(fixture,'competitor',name,'open','A')
+  pin(sql,competitor.ref,BC.taskId)
+  s.config={...s.config,semanticRoutingEnabled:true}
+  s.context.sessionController={}
+  s.analysisRuns.run=async({input})=>({sessionId:'fixture-model',value:{candidates:input.candidates.map(item=>({
+    candidateId:item.candidateId,compatible:item.taskId===taskId,confidence:item.taskId===taskId?0.99:0,reason:'fixture',
+  }))}})
+  const args={...nativeRequest(AC,'exact-name'),objective:'继续“'+name+'”',query:name,limit:1}
+  const route=await s.operate({...args,action:'route'},operator)
+  assert.equal(route.decision.exactNameVerified,true)
+  assert.equal(route.coverage.truncated,true)
+  assert.equal(route.target.historySessionRefId,AC.ref)
+  assert.equal(route.target.sessionId,'child')
+  assert.equal(route.target.taskId,taskId)
+  calls.length=0
+  sql('DELETE FROM task_sources WHERE source_key=?','session:'+competitor.ref)
+  const before=protectedRows(db)
+  const blocked=await s.operate({...args,requestId:'competing-name'},operator)
+  assert.equal(blocked.code,'EXECUTION_DISCOVERY_INCOMPLETE')
+  assert.deepEqual(protectedRows(db),before)
+  assert.deepEqual(calls,[])
+  pin(sql,competitor.ref,BC.taskId)
+  assert.equal((await s.operate(args,operator)).taskSubmitted,true)
+  assert.deepEqual(calls.filter(x=>x.method==='turn/start').map(x=>x.params.threadId),['child'])
+})
+
+check('an invalid linked executor cannot return through history matches, recent fallback or the ledger',async fixture=>{
+  const {s,link,sql,rows:{AC,BC}}=fixture
+  link(AC,AC.taskId)
+  pin(sql,AC.ref,BC.taskId)
+  const good=nativeTask(fixture,'eligible','invoice AC','open','A')
+  const calls=mockNative(s,AC.cwd)
+  for (const query of ['invoice AC','unmatched']){
+    const args={...nativeRequest(AC,'history-filter'),limit:1,query}
+    const result=await s.readQuery('discover',args)
+    assert.deepEqual(result.candidates.map(x=>x.taskId),[good.taskId])
+    assert.equal(result.coverage.lanes.matches.total,0)
+    assert.equal(result.coverage.lanes.fallback.total,0)
+    assert.equal(result.coverage.candidateRangeComplete,true)
+    assert.equal((await s.operate({...args,action:'route'},operator)).target.taskId,good.taskId)
+  }
+  assert.ok(calls.every(x=>x.params.threadId===good.id))
+})
+
+for(const change of ['child binding','history binding'])check('a change to the '+change+' after fork discovery blocks before resume',async fixture=>{
+  const {s,sql,db,rows:{AC,BC}}=fixture
+  const {taskId,calls}=await completedFork(fixture)
+  const request=s.adapter.request
+  const child=db.prepare("SELECT session_ref_id FROM session_refs WHERE external_id='child'").get().session_ref_id
+  let afterChange
+  s.adapter.request=async(method,params)=>{
+    const result=await request(method,params)
+    if(method==='thread/read' && !afterChange){
+      if(change==='child binding')pin(sql,child,BC.taskId)
+      else sql("UPDATE task_sources SET task_id=? WHERE source_key='history:AC'",BC.taskId)
+      afterChange=protectedRows(db)
+    }
+    return result
+  }
+  const result=await s.operate({...nativeRequest(AC,'fork-race'),taskId},operator)
+  assert.equal(result.code,'EXECUTION_TARGET_CHANGED')
+  assert.deepEqual(calls.map(x=>[x.method,x.params.threadId]),[['thread/read','child']])
+  assert.deepEqual(protectedRows(db),afterChange)
+})
+
+for(const owner of ['unassigned','other executor'])check('a contradictory same-project native key cannot use session fallback for '+owner,async fixture=>{
+  const {s,l,sql,db,projects}=fixture
+  const old=nativeTask(fixture,'lost','invoice lost')
+  const other=owner==='unassigned'
+    ? l.createTask({objective:'Different work',projectId:projects.empty,acceptance:['Verify']})
+    : nativeTask(fixture,'different','Different work')
+  pin(sql,old.ref,other.taskId)
+  const before=protectedRows(db),calls=mockNative(s,old.cwd)
+  for(const action of ['route','execute']){
+    const result=await s.operate({...nativeRequest(old,'conflicting-owner'),action,sessionId:old.id},operator)
+    assert.equal(result.code,'EXECUTION_SCOPE_CONFLICT')
+  }
+  assert.deepEqual(calls,[])
+  assert.deepEqual(protectedRows(db),before)
+})
+
+check('an imported history without its own binding cannot take over a foreign pinned native session',async fixture=>{
+  const {s,sql,db,rows:{AC,BC}}=fixture
+  pin(sql,AC.ref,BC.taskId)
+  const before=protectedRows(db),calls=mockNative(s,AC.cwd)
+  for(const action of ['route','execute'])for(const id of ['sessionId','sessionTaskId']){
+    const result=await s.operate({...nativeRequest(AC,'unbound-'+id),action,[id]:AC.id},operator)
+    assert.equal(result.code,'EXECUTION_SCOPE_CONFLICT')
+  }
+  assert.deepEqual(calls,[])
+  assert.deepEqual(protectedRows(db),before)
+})
+
+/** Exercise the public write path and verify the returned identity again after every completed turn. */
+function lifecycle({s,l,db,op,rows:{AC},f},calls=mockNative(s,AC.cwd),turn=0){
+  const scope={...f.scope,codexMutationAuthority:true}
+  let sequence=0
+  const request=ids=>({...nativeRequest(AC,'lifecycle-'+ ++sequence),...ids})
+  const bindings=()=>Object.fromEntries(db.prepare('SELECT source_key,task_id FROM task_sources ORDER BY source_key').all()
+    .map(row=>[row.source_key,row.task_id]))
+  async function locate(ids,taskId,thread=AC.id){
+    const route=await op('route',request(ids))
+    assert.deepEqual([route.code,route.decision.action,route.target?.taskId,route.target?.sessionId],[undefined,'continue',taskId,thread])
+    return route
+  }
+  async function execute(ids,thread=AC.id){
+    const args=request(ids)
+    const route=await op('route',args)
+    assert.equal(route.decision.action,'continue',route.code)
+    assert.equal(route.target.sessionId,thread)
+    const result=await s.operate(args,scope)
+    assert.equal(result.taskSubmitted,true,result.code)
+    assert.equal(result.threadId,thread)
+    assert.equal(calls.at(-1).method,'turn/start')
+    assert.equal(calls.at(-1).params.threadId,thread)
+    if(route.target.taskId && route.target.state!=='completed')assert.equal(result.taskId,route.target.taskId)
+    const id=++turn===1?'scope-test-turn':'scope-test-turn-'+turn
+    s.projectCodexNotification({method:'turn/completed',params:{threadId:thread,turn:{id,status:'completed',
+      items:[{id:'proof-'+turn,type:'agentMessage',text:'Invoice AC verified for turn '+turn}]}}})
+    await s.results.kick()
+    await locate({taskId:result.taskId},result.taskId,thread)
+    return {taskId:result.taskId,args}
+  }
+  async function finish(taskId){
+    const {verification,state}=await op('get_task',{taskId})
+    assert.equal(verification.executionState,'succeeded')
+    assert.ok(verification.criteria.length && verification.evidenceIds.length)
+    for(const criterion of verification.criteria)await op('record_acceptance',{executionId:verification.executionId,
+      criterionId:criterion.id,acceptanceState:'passed',evidenceIds:verification.evidenceIds,acceptanceSummary:'Verified the invoice report'})
+    await op('transition_task',{taskId,expectedState:state,state:'completed'})
+    assert.equal(l.getTask(taskId).state,'completed')
+  }
+  async function reject(ids,code='EXECUTION_SCOPE_CONFLICT'){
+    const args=request(ids)
+    const before=protectedRows(db),start=calls.length
+    for(const action of ['route','execute']){
+      const result=await s.operate({...args,action},scope)
+      assert.equal(result.code,code)
+      assert.ok(!result.taskSubmitted)
+      assert.deepEqual(protectedRows(db),before)
+      assert.deepEqual(calls.slice(start),[])
+    }
+  }
+  return {execute,finish,reject,locate,bindings,calls,scope}
+}
+
+check('two generations of accepted historical work transfer ownership without reviving either parent',async fixture=>{
+  const {s,l,db,rows:{AC}}=fixture
+  l.attachTaskSession(AC.taskId,AC.ref,{relation:'interaction'})
+  const {execute,finish,locate,reject,bindings,calls,scope}=lifecycle(fixture)
+  const {taskId:parent}=await execute({sessionTaskId:AC.id})
+  assert.deepEqual(bindings(),{'history:AC':parent})
+  await finish(parent)
+  const original=protectedRows(db)
+  const {taskId:child,args}=await execute({taskId:parent})
+  assert.equal(l.getTask(child).parentTaskId,parent)
+  assert.deepEqual(bindings(),{'history:AC':child})
+  const before=protectedRows(db),start=calls.length
+  const replay=await s.operate(args,scope)
+  assert.deepEqual([replay.repeated,replay.taskId],[true,child])
+  assert.deepEqual(protectedRows(db),before)
+  assert.equal(calls.length,start)
+  await reject({taskId:parent})
+  await reject({taskId:parent,sessionId:AC.id,projectId:undefined,sourceSystem:undefined})
+  await reject({sessionId:AC.id,offset:1,limit:1},'EXECUTION_DISCOVERY_INCOMPLETE')
+  for(const ids of [{sessionId:AC.id,limit:1},{sessionTaskId:AC.id},{query:'invoice AC',limit:1},
+    {sessionId:AC.id,sourceSystem:undefined,projectId:undefined},{taskId:child}]){
+    const route=await locate(ids,child)
+    assert.equal(route.coverage.candidateRangeComplete,true)
+    assert.equal((await execute(ids)).taskId,child)
+  }
+  await finish(child)
+  const {taskId:next}=await execute({sessionTaskId:AC.id})
+  assert.equal(l.getTask(next).parentTaskId,child)
+  assert.deepEqual(bindings(),{'history:AC':next})
+  for(const taskId of [parent,child]){
+    await reject({taskId})
+    assert.equal(l.getTask(taskId).state,'completed')
+    assert.ok(l.getTask(taskId).sessions.some(row=>row.externalId===AC.id && row.relation==='executor'))
+  }
+  assert.deepEqual(protectedRows(db).executions.filter(row=>row.task_id===parent),original.executions.filter(row=>row.task_id===parent))
+  await locate({sessionId:AC.id,limit:1},next)
+  await locate({sessionTaskId:AC.id,projectId:undefined,sourceSystem:undefined},next)
+  assert.equal((await execute({query:'invoice AC'})).taskId,next)
+})
+
+check('a native pin rejects an uncorroborated history before preflight even with an identical title',async fixture=>{
+  const {rows:{AC}}=fixture
+  const {execute,reject,bindings}=lifecycle(fixture)
+  const {taskId}=await execute({taskId:AC.taskId})
+  assert.deepEqual(bindings(),{['session:'+AC.ref]:taskId})
+  await reject({sessionTaskId:AC.id})
+  await reject({sessionTaskId:AC.id,projectId:undefined,sourceSystem:undefined})
+  assert.equal((await execute({sessionId:AC.id})).taskId,taskId)
+  assert.deepEqual(bindings(),{['session:'+AC.ref]:taskId})
+})
+
+check('owned message evidence reuses a pinned Task and both keys transfer on acceptance',async fixture=>{
+  const {l,rows:{AC}}=fixture
+  const {execute,finish,bindings,reject,locate}=lifecycle(fixture)
+  const {taskId}=await execute({taskId:AC.taskId})
+  AC.publish(3,'Recorded invoice work',AC.id,taskId)
+  await locate({query:'invoice AC',limit:1},taskId)
+  assert.equal((await execute({sessionTaskId:AC.id})).taskId,taskId)
+  const both=id=>({'history:AC':id,['session:'+AC.ref]:id})
+  assert.deepEqual(bindings(),both(taskId))
+  await finish(taskId)
+  const {taskId:child}=await execute({sessionId:AC.id})
+  assert.equal(l.getTask(child).parentTaskId,taskId)
+  assert.deepEqual(bindings(),both(child))
+  await reject({taskId})
+  for(const ids of [{taskId:child},{sessionTaskId:AC.id},{sessionId:AC.id,limit:1}]){
+    assert.equal((await execute(ids)).taskId,child)
+  }
+})
+
+check('two independent historical jobs remain selectable after either job hands off',async fixture=>{
+  const {l,sql,rows:{AC}}=fixture
+  l.attachTaskSession(AC.taskId,AC.ref,{relation:'interaction'})
+  sql(`INSERT INTO session_tasks(session_task_id,session_ref_id,title,goal,summary,state,context_version)
+    VALUES('extra',?,'Separate report','Separate report','','open','v')`,AC.ref)
+  const {execute,finish,bindings,reject,locate}=lifecycle(fixture)
+  const {taskId:first}=await execute({sessionTaskId:AC.id})
+  const {taskId:other}=await execute({sessionTaskId:'extra',objective:'Separate report'})
+  assert.notEqual(first,other)
+  await reject({sessionId:AC.id},'EXECUTION_TARGET_AMBIGUOUS')
+  await finish(first)
+  const {taskId:child}=await execute({taskId:first})
+  await reject({taskId:first})
+  await reject({sessionId:AC.id},'EXECUTION_TARGET_AMBIGUOUS')
+  for(const offset of [0,1])await reject({sessionId:AC.id,limit:1,offset},'EXECUTION_DISCOVERY_INCOMPLETE')
+  await locate({sessionTaskId:AC.id},child)
+  await locate({sessionTaskId:'extra'},other)
+  assert.equal((await execute({taskId:other})).taskId,other)
+  assert.equal((await execute({taskId:child})).taskId,child)
+  assert.deepEqual(bindings(),{'history:AC':child,'history:extra':other})
+})
+
+check('a fork successor keeps the history source while task and text follow the child executor',async fixture=>{
+  const {rows:{AC},db}=fixture
+  const {taskId,calls}=await completedFork(fixture)
+  const {execute,finish,reject,locate}=lifecycle(fixture,calls,1)
+  await execute({taskId},'child')
+  await finish(taskId)
+  const {taskId:next}=await execute({taskId},'child')
+  await reject({taskId})
+  await locate({sessionId:AC.id},next)
+  await locate({sessionTaskId:AC.id},next)
+  await locate({query:'invoice AC',limit:1},next,'child')
+  const history=db.prepare("SELECT task_id,session_ref_id FROM task_sources WHERE source_key='history:AC'").get()
+  assert.deepEqual([history.task_id,history.session_ref_id],[next,AC.ref])
+})
+
+check('a superseded name does not compete with its current owner in full-range verification',async fixture=>{
+  const {l,s,sql,rows:{AC}}=fixture
+  l.attachTaskSession(AC.taskId,AC.ref,{relation:'interaction'})
+  const {execute,finish,locate}=lifecycle(fixture)
+  const objective='Saffron handoff'
+  sql('UPDATE session_tasks SET title=?,goal=? WHERE session_task_id=?',objective,objective,AC.id)
+  const {taskId}=await execute({sessionTaskId:AC.id,objective})
+  await finish(taskId)
+  const {taskId:child}=await execute({taskId,objective})
+  sql(`INSERT INTO session_tasks(session_task_id,session_ref_id,title,goal,summary,state,context_version)
+    VALUES('extra',?,'Separate work','Separate work','','open','v')`,AC.ref)
+  s.config={...s.config,semanticRoutingEnabled:true}
+  s.context.sessionController={}
+  s.analysisRuns.run=async({input})=>({sessionId:'fixture-model',value:{candidates:input.candidates.map(item=>({
+    candidateId:item.candidateId,compatible:item.taskId===child,confidence:item.taskId===child?0.99:0,reason:'fixture',
+  }))}})
+  const ids={query:objective,objective:'继续“'+objective+'”',limit:1}
+  const route=await locate(ids,child)
+  assert.equal(route.coverage.truncated,true)
+  assert.equal(route.decision.exactNameVerified,true)
+  assert.equal((await execute(ids)).taskId,child)
+})
+
+check('conflicting task evidence cannot authorize a second history binding on a pinned session',async fixture=>{
+  const {l,rows:{AC}}=fixture
+  const {execute,reject,bindings}=lifecycle(fixture)
+  await execute({taskId:AC.taskId})
+  const other=l.createTask({objective:'other',projectId:AC.projectId,acceptance:['Verify']})
+  AC.publish(3,'Evidence from one task',AC.id,AC.taskId)
+  AC.publish(4,'Evidence from another task',AC.id,other.taskId)
+  await reject({sessionTaskId:AC.id})
+  assert.deepEqual(bindings(),{['session:'+AC.ref]:AC.taskId})
+})
+
+check('a pin added to the original fork source during child preflight blocks before resume',async fixture=>{
+  const {s,sql,db,rows:{AC,BC}}=fixture
+  const {taskId,calls}=await completedFork(fixture)
+  const request=s.adapter.request
+  let changed
+  s.adapter.request=async(method,params)=>{
+    const reply=await request(method,params)
+    if(method==='thread/read' && !changed){
+      pin(sql,AC.ref,BC.taskId)
+      changed=protectedRows(db)
+    }
+    return reply
+  }
+  const result=await s.operate({...nativeRequest(AC,'original-race'),taskId},operator)
+  assert.equal(result.code,'EXECUTION_TARGET_CHANGED')
+  assert.deepEqual(calls.map(x=>[x.method,x.params.threadId]),[['thread/read','child']])
+  assert.deepEqual(protectedRows(db),changed)
+  const {reject}=lifecycle(fixture,calls)
+  await reject({taskId})
+  await reject({sessionTaskId:AC.id})
+})
+
+check('an incompatible pin inside successor admission rolls back the task and both keys',async fixture=>{
+  const {l,s,db,rows:{AC}}=fixture
+  l.attachTaskSession(AC.taskId,AC.ref,{relation:'interaction'})
+  const {execute,finish,calls,bindings}=lifecycle(fixture)
+  const {taskId}=await execute({sessionTaskId:AC.id})
+  await finish(taskId)
+  const before=protectedRows(db)
+  db.exec(`CREATE TEMP TRIGGER conflicting_pin AFTER UPDATE OF task_id ON task_sources
+    WHEN NEW.source_key='history:AC' AND NEW.task_id<>OLD.task_id BEGIN
+    INSERT INTO task_sources VALUES('session:'||OLD.session_ref_id,OLD.task_id,OLD.session_ref_id,NULL,NULL,'[]',OLD.updated_at);
+    END`)
+  calls.length=0
+  await assert.rejects(s.operate({...nativeRequest(AC,'atomic-handoff'),taskId},operator),{code:'EXECUTION_SCOPE_CONFLICT'})
+  assert.deepEqual(protectedRows(db),before)
+  assert.deepEqual(bindings(),{'history:AC':taskId})
+  assert.deepEqual(calls.map(x=>x.method),['thread/read','thread/read'])
+  db.exec('DROP TRIGGER conflicting_pin')
+  assert.notEqual((await execute({taskId})).taskId,taskId)
+})
+
+check('a shared history message cannot bind two independent jobs to one native Task',async fixture=>{
+  const {sql,rows:{AC}}=fixture
+  const {execute,reject,bindings}=lifecycle(fixture)
+  await execute({taskId:AC.taskId})
+  sql(`INSERT INTO session_tasks(session_task_id,session_ref_id,title,goal,summary,state,context_version)
+    VALUES('extra',?,'Other job','Other job','','open','v')`,AC.ref)
+  const evidenceId=AC.publish(3,'Shared context',AC.id,AC.taskId)
+  sql("INSERT INTO session_task_messages SELECT 'extra',message_id FROM history_messages WHERE evidence_id=?",evidenceId)
+  for(const sessionTaskId of [AC.id,'extra'])await reject({sessionTaskId})
+  assert.deepEqual(bindings(),{['session:'+AC.ref]:AC.taskId})
+})
+
+check('execution admission distinguishes a handoff from a subtask even if session roles later change',async fixture=>{
+  const {l,rows:{AC}}=fixture
+  l.attachTaskSession(AC.taskId,AC.ref,{relation:'interaction'})
+  const {execute,finish,reject,locate}=lifecycle(fixture)
+  const {taskId}=await execute({sessionTaskId:AC.id})
+  await finish(taskId)
+  const subtask=l.createTask({objective:'Separate work',parentTaskId:taskId,projectId:AC.projectId,acceptance:['Verify']})
+  l.attachTaskSession(subtask.taskId,AC.ref,{relation:'interaction'})
+  const {taskId:child}=await execute({taskId})
+  l.attachTaskSession(child,AC.ref,{relation:'interaction'})
+  await reject({taskId})
+  await locate({taskId:child},child)
+  await locate({sessionId:AC.id,limit:1},child)
 })

@@ -19,6 +19,45 @@ export const taskExecutorRef = alias => `COALESCE(
     WHERE link.task_id=${alias}.task_id AND link.relation='executor' AND native.source_kind IS NOT 'app_server_turn'
     ORDER BY link.attached_at DESC,link.rowid DESC LIMIT 1))`
 
+/* A native pin names the only Task allowed to acquire this session. */
+export const nativeBindingMatches = (taskId, ref) => `NOT EXISTS(
+  SELECT 1 FROM task_sources pinned WHERE pinned.source_key='session:'||${ref}
+    AND (pinned.task_id IS NOT ${taskId} OR pinned.session_ref_id IS NOT ${ref} OR pinned.session_task_id IS NOT NULL))`
+
+/** Only execution-created successors inherit work. A normal subtask does not retire its parent. */
+const currentExecutionOwner = alias => `(${alias}.task_state<>'completed' OR ${alias}.task_id NOT IN (
+  SELECT child.parent_task_id FROM tasks child JOIN tasks parent ON parent.task_id=child.parent_task_id
+    JOIN route_decisions admission ON child.source_key='native-request:'||admission.trigger_id
+      AND admission.task_id=child.task_id
+  WHERE admission.semantic_action IN ('new_task','fork_task')
+    AND (parent.completed_at IS NULL OR child.created_at>=parent.completed_at)))`
+
+/** Ledger lookup, history lookup and admission require the same current Task and compatible native keys. */
+export const executionBindingMatches = (alias, ref = taskExecutorRef(alias)) => `(
+  ${currentExecutionOwner(alias)} AND ${nativeBindingMatches(alias+'.task_id',ref)}
+  AND NOT EXISTS(SELECT 1 FROM task_sources owned WHERE owned.task_id=${alias}.task_id
+    AND owned.source_key LIKE 'history:%' AND NOT ${nativeBindingMatches('owned.task_id','owned.session_ref_id')}))`
+
+// Require one recorded owner and at least one message assigned only to this historical job.
+const historyEvidenceOwner = (alias, origin) => `(
+  SELECT MIN(e.task_id) FROM session_task_messages owned
+    JOIN history_messages m USING(message_id) JOIN evidence e USING(evidence_id)
+  WHERE owned.session_task_id=${alias}.session_task_id AND m.session_ref_id=${origin}.session_ref_id
+    AND e.session_ref_id=${origin}.session_ref_id AND e.source_system=${origin}.system AND e.redaction_state='none'
+  HAVING COUNT(DISTINCT e.task_id)=1 AND COUNT(e.task_id) FILTER (WHERE NOT EXISTS(
+    SELECT 1 FROM session_task_messages shared WHERE shared.message_id=owned.message_id
+      AND shared.session_task_id<>owned.session_task_id))>0)`
+
+/** Prefer the exact history key. A native pin alone needs corroboration from this history's own messages. */
+export const historyBindingKey = alias => `COALESCE(
+  (SELECT direct.source_key FROM task_sources direct WHERE direct.source_key='history:'||${alias}.session_task_id),
+  (SELECT pin.source_key FROM task_sources pin JOIN tasks holder USING(task_id)
+    JOIN session_refs origin ON origin.session_ref_id=pin.session_ref_id
+    JOIN project_locations location ON location.canonical_path=origin.cwd AND location.project_id=holder.project_id
+    WHERE pin.source_key='session:'||${alias}.session_ref_id AND pin.session_ref_id=${alias}.session_ref_id
+      AND pin.session_task_id IS NULL AND ${taskExecutorRef('holder')}=pin.session_ref_id
+      AND pin.task_id=${historyEvidenceOwner(alias,'origin')}))`
+
 /** Direct work is verifiably DSH when no native executor exists; it never replaces an existing worker. */
 export const taskSourceSystem = alias => `COALESCE(
   (SELECT system FROM session_refs WHERE session_ref_id=(${taskExecutorRef(alias)})),
@@ -128,12 +167,21 @@ export class MemoryProjectScope {
         AND instr(source_text(b.content,b.compressed,b.content_hash),${alias}.alias)>0)`
   }
 
-  /** Execution history may not reintroduce a bound Task outside the requested project. */
-  executionHistorySql(alias) {
-    return `EXISTS(SELECT 1 FROM session_refs native WHERE native.session_ref_id=${alias}.session_ref_id
-      AND ${this.sessionSql('native')}) AND ($scopeProject IS NULL OR NOT EXISTS(
-        SELECT 1 FROM task_sources binding JOIN tasks owner USING(task_id)
-        WHERE binding.source_key='history:'||${alias}.session_task_id AND owner.project_id IS NOT $scopeProject))`
+  /** A named history/session uses its original session. Automatic and ledger lookups follow the current executor. */
+  executionHistorySql(alias, original = false) {
+    const ref = original ? `${alias}.session_ref_id` : `COALESCE(${taskExecutorRef('owner')},${alias}.session_ref_id)`
+    return `EXISTS(SELECT 1 FROM session_refs native
+      LEFT JOIN task_sources binding ON binding.source_key=${historyBindingKey(alias)}
+      LEFT JOIN tasks owner ON owner.task_id=binding.task_id
+      JOIN session_refs chosen ON chosen.session_ref_id=${ref}
+      WHERE native.session_ref_id=${alias}.session_ref_id AND ${this.sessionSql('native')}
+        AND ($scopeSource IS NULL OR chosen.system=$scopeSource)
+        AND ${nativeBindingMatches('binding.task_id','native.session_ref_id')}
+        AND (binding.task_id IS NULL OR (
+          binding.session_ref_id=native.session_ref_id
+          AND (binding.source_key='session:'||native.session_ref_id OR binding.session_task_id=${alias}.session_task_id)
+          AND ($scopeProject IS NULL OR owner.project_id=$scopeProject)
+          AND ${executionBindingMatches('owner',original ? taskExecutorRef('owner') : 'chosen.session_ref_id')})))`
   }
 
   has(kind, id) {

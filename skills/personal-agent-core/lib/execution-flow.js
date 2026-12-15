@@ -64,7 +64,8 @@ async function resolveIntent(service, args, { agent, signal, preview }, recordDi
       && !hasSupplementary ? exactContinuationName(args) : null
     const confirmed = name && await service.readQuery('verify-exact-continuation', {
       name, projectId:args.projectId, sourceSystem:args.sourceSystem,
-      target:{ taskId:target.taskId, sessionTaskId:target.sessionTaskId, sessionRefId:target.sessionRefId, contextVersion:target.contextVersion },
+      target:{ taskId:target.taskId, sessionTaskId:target.sessionTaskId, sessionRefId:target.sessionRefId,
+        historySessionRefId:target.historySessionRefId, contextVersion:target.contextVersion, bindingStamp:target.bindingStamp },
       _executionDiscovery: args._executionDiscovery,
     }, { signal })
     if (!confirmed) return blocked('EXECUTION_DISCOVERY_INCOMPLETE','当前页未覆盖完整候选范围，请核对候选与来源原文，指定 taskId 或 sessionTaskId 后执行。',null,{coverage:discovery.coverage})
@@ -204,7 +205,11 @@ export async function associateExecutionTask(service,args,resolution,{callerWork
   const upsertSource=!!target.sessionId && (!target.sessionRefId || target.sourceSystem==='codex')
   if (upsertSource) {
     target={...target,sessionRefId:stableId('session',target.sourceSystem,target.sessionId)}
-    target.sourceKey??=`session:${target.sessionRefId}`
+    // A ledger-only lookup must not introduce an exclusive pin over independent history owners.
+    if (!target.sourceKey && !service.database.db.prepare(`SELECT 1 FROM task_sources
+      WHERE session_ref_id=? AND source_key LIKE 'history:%' LIMIT 1`).get(target.sessionRefId)) {
+      target.sourceKey=`session:${target.sessionRefId}`
+    }
     resolution.target=target
   }
   assertExecutionTargetScope(service,args,target)
@@ -246,9 +251,19 @@ export function commitExecutionTask(service,args) {
   const task=args.taskCreated ? service.ledger.createTask({objective:args.objective,parentTaskId:plan.taskId,projectId,state:'open',
     acceptance:args.acceptance??['Verify the result against the objective and record evidence'],sourceKey:`native-request:${args._triggerId}`}) : service.ledger.getTask(args.taskId)
   if (target.sessionRefId) service.ledger.attachTaskSession(task.taskId,target.sessionRefId,{relation:plan.replaces&&args.taskCreated?'fork_source':'executor',confidence:1})
-  if (target.sourceKey) service.database.db.prepare(`INSERT INTO task_sources VALUES(?,?,?,?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET
-    task_id=excluded.task_id,context_version=excluded.context_version,messages_json=excluded.messages_json,updated_at=excluded.updated_at`)
-    .run(target.sourceKey,task.taskId,target.sessionRefId,target.sessionTaskId??null,target.contextVersion??null,JSON.stringify(target.messages??[]),nowIso())
+  const db=service.database.db
+  const at=nowIso()
+  if (args.taskCreated && plan.taskId) {
+    // Transfer the selected work's keys together, including an original session retained after a fork.
+    db.prepare(`UPDATE task_sources SET task_id=?,updated_at=? WHERE task_id=?
+      AND (source_key='history:'||session_task_id OR source_key='session:'||session_ref_id)
+      AND (?='completed' OR session_ref_id IN (?,?))`)
+      .run(task.taskId,at,plan.taskId,plan.taskState,target.sessionRefId??null,target.historySessionRefId??null)
+  }
+  if (target.sourceKey) db.prepare(`INSERT INTO task_sources VALUES(?,?,?,?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET
+    context_version=excluded.context_version,messages_json=excluded.messages_json,updated_at=excluded.updated_at
+    WHERE task_sources.task_id=excluded.task_id`)
+    .run(target.sourceKey,task.taskId,target.historySessionRefId??target.sessionRefId,target.sessionTaskId??null,target.contextVersion??null,JSON.stringify(target.messages??[]),at)
   acceptExecutionTarget(service,args,{...target,taskId:task.taskId})
   return {...args,taskId:task.taskId,projectId:task.projectId,_taskAssociation:undefined}
 }
