@@ -77,6 +77,7 @@ export class CodexAppServerAdapter extends EventEmitter {
     this.connectionEpoch = 0
     this.nextRequestId = 1
     this.pending = new Map()
+    this.turnDispatches = new Set()
     this.ws = null
     this.initialized = false
     this.serverInfo = null
@@ -143,7 +144,7 @@ export class CodexAppServerAdapter extends EventEmitter {
     }
   }
 
-  request(method, params, { timeoutMs = this.requestTimeoutMs, allowBeforeInitialize = false, socket = this.ws, epoch = this.connectionEpoch } = {}) {
+  request(method, params, { dispatch = null, timeoutMs = this.requestTimeoutMs, allowBeforeInitialize = false, socket = this.ws, epoch = this.connectionEpoch } = {}) {
     if (socket?.readyState !== WebSocket.OPEN || socket !== this.ws || epoch !== this.connectionEpoch) return Promise.reject(new Error('Codex App Server is not connected'))
     if (!allowBeforeInitialize && !this.initialized) return Promise.reject(new Error('Codex App Server is not initialized'))
     if (!READ_ONLY_METHODS.has(method) && !MUTATION_METHODS.has(method) && method !== 'initialize') return Promise.reject(new Error(`Method is not in the adapter allowlist: ${method}`))
@@ -152,7 +153,7 @@ export class CodexAppServerAdapter extends EventEmitter {
     const id = this.nextRequestId++
     const envelope = params === undefined ? { id, method } : { id, method, params }
     return new Promise((resolve, reject) => {
-      const pending = { resolve, reject, timer: null, method, epoch }
+      const pending = { resolve, reject, timer: null, method, epoch, threadId:params?.threadId }
       const fail = error => {
         if (this.pending.get(id) !== pending) return
         clearTimeout(pending.timer)
@@ -170,6 +171,10 @@ export class CodexAppServerAdapter extends EventEmitter {
       }, timeoutMs)
       pending.timer.unref?.()
       this.pending.set(id, pending)
+      if (method==='turn/start' && dispatch?.inboxIds) {
+        Object.assign(dispatch,{requestId:id,adapterInstanceId:this.adapterInstanceId,connectionEpoch:epoch,threadId:params.threadId})
+        this.turnDispatches.add(dispatch)
+      }
       try {
         socket.send(JSON.stringify(envelope), error => {
           if (error) fail(error)
@@ -236,7 +241,31 @@ export class CodexAppServerAdapter extends EventEmitter {
     if (!inbox.pending) return
     const input = { method: message.method, params: message.params ?? {}, inboxId: inbox.inboxId }
     if (handle) this.emit('serverRequest', { ...input, handle })
-    else this.emit('notification', input)
+    else {
+      if (['turn/started','turn/completed'].includes(input.method)) {
+        // A response settles the RPC before the dispatcher commits the executor pair.
+        const matches=[...this.turnDispatches].filter(d=>d.connectionEpoch===epoch && d.threadId===input.params.threadId)
+        if (matches.length===1) {
+          const dispatch=matches[0]
+          if (!inbox.inserted) return
+          dispatch.inboxIds.add(input.inboxId)
+          if (!this.pending.has(dispatch.requestId)) return
+          if ([...this.pending.entries()].some(([id,p])=>id!==dispatch.requestId && p.method==='turn/start' &&
+            p.epoch===epoch && p.threadId===dispatch.threadId)) return
+          input.dispatch=dispatch
+        }
+      }
+      this.emit('notification', input)
+    }
+  }
+
+  /** A normal receipt wait has no retry cost. The dispatcher closes the scope even on transport failure. */
+  awaitingReceipt(inboxId) {
+    return [...this.turnDispatches].some(dispatch=>dispatch.inboxIds.has(inboxId))
+  }
+
+  endTurnDispatch(dispatch) {
+    this.turnDispatches.delete(dispatch)
   }
 
   persistInbound(message, handle = null) {

@@ -1,15 +1,16 @@
 import { registerSourceText } from './source-text.js'
 import { refreshMemorySearchIndex } from './memory-search-index.js'
-import { readFileSync, readdirSync, mkdirSync, copyFileSync, statSync, lstatSync, writeFileSync, existsSync, rmSync, chmodSync, openSync, closeSync, constants } from 'node:fs'
+import { accessSync, readFileSync, readdirSync, mkdirSync, copyFileSync, statSync, lstatSync, writeFileSync, existsSync, rmSync, chmodSync, openSync, closeSync, constants } from 'node:fs'
 import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 import { sha256, nowIso } from './ids.js'
 import { FEATURE_DEFAULTS } from './config.js'
+import { migrateExecutionRequests } from './execution-request-migration.js'
 
 const terminalExecutionStates = new Set(['succeeded', 'failed', 'cancelled', 'interrupted'])
-const SCHEMA_VERSION = 4
-const supportedSchemaVersions = new Set([1, 2, 3, SCHEMA_VERSION])
+const SCHEMA_VERSION = 6
+const supportedSchemaVersions = new Set([1, 2, 3, 4, 5, SCHEMA_VERSION])
 
 const readRegularFile = file => {
   const metadata = lstatSync(file)
@@ -57,7 +58,8 @@ export class LedgerDatabase {
       if (existing && !supportedSchemaVersions.has(version)) throw new Error('Memory schema requires explicit initialization before installing this version')
       this.db.exec(schema)
       this.db.exec(readFileSync(new URL('./wechat-schema.sql', import.meta.url), 'utf8'))
-      if (existing && version < SCHEMA_VERSION) refreshMemorySearchIndex(this.db)
+      if (existing && version < 4) refreshMemorySearchIndex(this.db)
+      if (existing && version < 5) migrateExecutionRequests(this.db)
       this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
     })
   }
@@ -73,9 +75,10 @@ export class LedgerDatabase {
     this.db.exec(schema)
   }
 
-  /** Remove managed database snapshots that contain the retired local records. */
-  clearManagedBackups() {
-    if (!existsSync(this.config.backupDir)) return
+  /** Preflight managed snapshots before clearing. Only delete them after the ledger commit. */
+  managedBackupFiles() {
+    if (!existsSync(this.config.backupDir)) return []
+    const files = []
     const names = readdirSync(this.config.backupDir).filter(name => /^ledger-[0-9TZ.-]+\.sqlite(?:\.manifest\.json)?$/.test(name))
     for (const name of names) {
       const file = path.join(this.config.backupDir, name)
@@ -84,8 +87,14 @@ export class LedgerDatabase {
         if (error?.code === 'ENOENT') continue
         throw error
       }
-      if (metadata.isFile() && !metadata.isSymbolicLink()) rmSync(file)
+      if (metadata.isFile() && !metadata.isSymbolicLink()) files.push(file)
     }
+    if (files.length) accessSync(this.config.backupDir, constants.W_OK | constants.X_OK)
+    return files
+  }
+
+  clearManagedBackups(files = this.managedBackupFiles()) {
+    for (const file of files) rmSync(file, {force:true})
   }
 
   hasTable(name) {
@@ -94,7 +103,7 @@ export class LedgerDatabase {
 
   /** Empty memory and dependent operational records without changing table definitions or preferences. */
   clearMemoryData() {
-    const retained = new Set(['runtime_settings', 'feature_flags', 'main_session_binding', 'wechat_channel', 'wechat_contacts', 'wechat_inbox', 'wechat_outbox', 'wechat_interactions'])
+    const retained = new Set(['service_instances', 'runtime_settings', 'feature_flags', 'main_session_binding', 'wechat_channel', 'wechat_contacts', 'wechat_inbox', 'wechat_outbox', 'wechat_interactions'])
     const tables = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=tbl_name AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts_%'").all()
       .map(row => row.name).filter(name => !retained.has(name))
     return this.transaction(() => {
@@ -242,6 +251,10 @@ export class LedgerDatabase {
       chmodSync(target, 0o600)
       const restored = new DatabaseSync(target)
       try {
+        if (restored.prepare('PRAGMA user_version').get().user_version>=6) {
+          // A copy cannot inherit a live connection or in-flight reset from the source file.
+          restored.exec('DELETE FROM codex_execution_connections; DELETE FROM service_instances')
+        }
         restored.exec(readFileSync(new URL('./wechat-schema.sql', import.meta.url), 'utf8'))
         restored.prepare('INSERT OR IGNORE INTO wechat_channel(singleton,updated_at) VALUES(1,?)').run(nowIso(this.clock))
         restored.prepare('UPDATE wechat_channel SET restore_hold=1 WHERE singleton=1').run()
@@ -299,25 +312,18 @@ export class LedgerDatabase {
   recoverLocalState() {
     const at = nowIso(this.clock)
     return this.transaction(() => {
-      const uncertain = this.db.prepare(`UPDATE outbox SET outbox_state='uncertain', last_error=COALESCE(last_error,'process restarted while sending') WHERE outbox_state='sending'`).run()
-      const reconciling = this.db.prepare(`UPDATE executions SET execution_state='reconciling' WHERE execution_state IN ('running','dispatch_unknown') OR (execution_state='dispatch_pending' AND execution_id IN (SELECT execution_id FROM outbox WHERE outbox_state='uncertain'))`).run()
-      const holds = this.db.prepare(`UPDATE leases SET lease_state='recovery_hold', heartbeat_at=? WHERE mode='write' AND lease_state='active' AND execution_id IN (SELECT execution_id FROM executions WHERE execution_state='reconciling')`).run(at)
-      const staleApprovalExecutions = this.db.prepare(`SELECT DISTINCT execution_id FROM approvals WHERE approval_state='pending'`).all()
-      const invalidatedApprovals = this.db.prepare(`UPDATE approvals SET approval_state='invalidated', decided_at=? WHERE approval_state='pending'`).run(at)
-      const approvalReconciliation = staleApprovalExecutions.length
-        ? this.db.prepare(`UPDATE executions SET execution_state='reconciling'
-          WHERE execution_state='waiting_approval' AND execution_id IN (${staleApprovalExecutions.map(() => '?').join(',')})`).run(...staleApprovalExecutions.map(row => row.execution_id))
-        : { changes: 0 }
-      const approvalHolds = staleApprovalExecutions.length
-        ? this.db.prepare(`UPDATE leases SET lease_state='recovery_hold', heartbeat_at=?, release_reason=COALESCE(release_reason,'approval connection lost')
-          WHERE mode='write' AND lease_state='active' AND execution_id IN (${staleApprovalExecutions.map(() => '?').join(',')})`).run(at, ...staleApprovalExecutions.map(row => row.execution_id))
-        : { changes: 0 }
+      const owned=`SELECT e.execution_id FROM executions e JOIN route_decisions r USING(route_decision_id) JOIN execution_requests q USING(trigger_id) WHERE q.owner_token IS NOT NULL UNION SELECT execution_id FROM codex_execution_connections`
+      const uncertain = this.db.prepare(`UPDATE outbox SET outbox_state='uncertain', last_error=COALESCE(last_error,'process restarted while sending') WHERE outbox_state='sending' AND execution_id NOT IN (${owned})`).run()
+      const reconciling = this.db.prepare(`UPDATE executions SET execution_state='reconciling' WHERE (execution_state IN ('running','waiting_user','waiting_approval','dispatch_unknown') OR (execution_state='dispatch_pending' AND execution_id IN (SELECT execution_id FROM outbox WHERE outbox_state='uncertain'))) AND execution_id NOT IN (${owned})`).run()
+      const holds = this.db.prepare(`UPDATE leases SET lease_state='recovery_hold', heartbeat_at=? WHERE mode='write' AND lease_state='active' AND execution_id IN (SELECT execution_id FROM executions WHERE execution_state='reconciling') AND execution_id NOT IN (${owned})`).run(at)
+      const staleApprovalExecutions = this.db.prepare(`SELECT DISTINCT execution_id FROM approvals WHERE approval_state='pending' AND execution_id NOT IN (${owned})`).all()
+      const invalidatedApprovals = this.db.prepare(`UPDATE approvals SET approval_state='invalidated', decided_at=? WHERE approval_state='pending' AND execution_id NOT IN (${owned})`).run(at)
       if (staleApprovalExecutions.length) this.db.prepare(`UPDATE attention_items SET state='resolved',updated_at=?
         WHERE state='open' AND kind='approval_required' AND execution_id IN (${staleApprovalExecutions.map(() => '?').join(',')})`).run(at, ...staleApprovalExecutions.map(row => row.execution_id))
       return {
         uncertainOutbox: Number(uncertain.changes),
-        reconcilingExecutions: Number(reconciling.changes) + Number(approvalReconciliation.changes),
-        recoveryHolds: Number(holds.changes) + Number(approvalHolds.changes),
+        reconcilingExecutions: Number(reconciling.changes),
+        recoveryHolds: Number(holds.changes),
         invalidatedApprovals: Number(invalidatedApprovals.changes),
       }
     })

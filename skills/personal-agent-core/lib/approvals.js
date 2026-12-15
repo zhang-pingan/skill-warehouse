@@ -65,6 +65,8 @@ export class ApprovalService {
     if (!['approved','denied'].includes(decision.state)) throw new Error('Approval decision must be approved or denied')
     const row = this.db.prepare('SELECT * FROM approvals WHERE approval_id=?').get(approvalId)
     if (!row || row.approval_state !== 'pending') throw new Error('Approval is not pending')
+    if (row.adapter_instance_id!==this.adapter.adapterInstanceId || row.connection_epoch!==this.adapter.connectionEpoch ||
+      this.ledger.ownership?.foreign(row.execution_id)) throw new Error('Approval belongs to another adapter connection')
     const handle = { adapterInstanceId: row.adapter_instance_id, connectionEpoch: row.connection_epoch, externalRequestId: decodeRpcId(row.external_request_id) }
     let response = decision.response
     if (response === undefined && (row.kind === 'item/commandExecution/requestApproval' || row.kind === 'item/fileChange/requestApproval')) response = { decision: decision.state === 'approved' ? 'accept' : 'decline' }

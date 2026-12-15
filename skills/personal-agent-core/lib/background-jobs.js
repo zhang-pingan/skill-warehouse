@@ -2,10 +2,11 @@ import { parseJson } from './ids.js'
 
 /** Persist scheduled work outcomes while joining overlapping ticks for the same job. */
 export class BackgroundJobs {
-  constructor(db, clock = Date.now) {
+  constructor(db, clock = Date.now, { recover = true } = {}) {
     this.db = db
     this.clock = clock
     this.running = new Map()
+    if (!recover) return
     for (const state of this.list()) {
       if (state.running) {
         const interruptedAt = new Date(this.clock()).toISOString()

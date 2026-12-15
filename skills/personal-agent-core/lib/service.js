@@ -8,7 +8,7 @@ import { executionEvaluation } from './evaluation.js'
 import { criteriaOf, requireCriteria } from './acceptance.js'
 import { resolveWorkerPolicy, migrateWorkerSettings, WORKER_PRIORITIES } from './worker-policy.js'
 import { discoverExecutionTargets, requireExecutionQuery, usesExecutionSearch } from './execution-discovery.js'
-import { resolveExecutionIntent, inspectNativeTarget, inspectTaskAdmission, associateExecutionTask } from './execution-flow.js'
+import { resolveExecutionIntent, inspectNativeTarget, inspectTaskAdmission, associateExecutionTask, commitExecutionTask } from './execution-flow.js'
 import { AnalysisRuns } from './analysis-runs.js'
 import { analysisFailure, AnalysisOutputError } from './managed-analysis.js'
 import { executionConfidence, explainExecutionResolution, associationCandidateView } from './execution-info.js'
@@ -28,17 +28,38 @@ import { ApprovalService, APPROVAL_METHODS } from './approvals.js'
 import { captureWorkspaceBaseline } from './workspace-baseline.js'
 import { route } from './router.js'
 import { answerWithCitations } from './citations.js'
-import { retrievalInfo } from './fts.js'
-import { cleanText, decodeRpcId, newId, nowIso, parseJson, sha256 } from './ids.js'
+import { retrievalInfo, resolveQueryWeights } from './fts.js'
+import { cleanText, decodeRpcId, newId, nowIso, parseJson, sha256, stableId } from './ids.js'
 import { historyCheckpoint } from './history-work.js'
 import { clearCodexHistory, historyWindow } from './history-retention.js'
 import { defaultRuntimeSettings, migrateSharedAnalysisSettings, resolveRuntimeSettings } from './runtime-settings.js'
+import { executionAuthority, startAuthorized, currentSettings } from './execution-authority.js'
+import { ServiceOwnership } from './service-ownership.js'
+import { ExecutionResults } from './execution-results.js'
+import { CodexRecovery } from './codex-recovery.js'
+import { ExecutionRequests } from './execution-requests.js'
 
 const CODEX_WORKER_FLAGS = ['codex.daemon.connect', 'codex.new_thread.execute', 'routing.resume', 'routing.fork']
 const ASSISTANT_TASK_SOURCE = `(source_key LIKE 'assistant-session:%' OR source_key LIKE 'native-request:%' OR source_key LIKE 'native:%')`
 const DEFAULT_ACCEPTANCE = ['Verify the result against the objective and record evidence']
 const TERMINAL_TASK_STATES = new Set(['completed', 'cancelled', 'merged'])
 const RETRYABLE_CODEX_NOTIFICATION_METHODS = ['turn/started', 'turn/completed', 'item/completed', 'thread/tokenUsage/updated']
+const EXECUTION_REQUEST_BINDING_PREFIX = 'execution-request:v3:'
+const invalidExecutionRequestBinding = () => Object.assign(new Error('执行请求的指纹登记缺失或无效，请核对账本；不会重新绑定或派发。'), { code: 'EXECUTION_REQUEST_BINDING_INVALID', statusCode: 409 })
+const changedExecutionRequestConfig = () => Object.assign(new Error('当前检索配置无法保持原执行请求的有效参数，请使用新的 requestId。'), { code: 'EXECUTION_REQUEST_CONFIG_CHANGED', statusCode: 409 })
+
+/** Resolve only discovery inputs used by this request, with the first admission's pagination ceiling. */
+function resolveExecutionRequestDiscovery(args, { usesQuery, candidateLimit }) {
+  const query = usesQuery ? requireExecutionQuery(args.query) : undefined
+  const queryWeights = usesQuery ? resolveQueryWeights(query, args.queryWeights) : undefined
+  for (const [field, minimum] of [['limit', 1], ['offset', 0]]) {
+    if (args[field] !== undefined && (!Number.isSafeInteger(args[field]) || args[field] < minimum)) {
+      throw Object.assign(new TypeError(`${field} 必须为不小于 ${minimum} 的安全整数。`), { code: 'INVALID_EXECUTION_PAGINATION', statusCode: 400 })
+    }
+  }
+  return { ...(usesQuery ? { query, queryWeights: queryWeights ?? null } : {}),
+    limit: Math.min(candidateLimit, args.limit ?? candidateLimit), offset: args.offset ?? 0 }
+}
 
 const dashboardTask = row => ({
   id: row.task_id,
@@ -97,11 +118,17 @@ export class PersonalAgentService {
   }
 
   trackOperation(operation, label = 'background operation') {
+    let end
+    try { end = this.ownership?.begin() }
+    catch (error) {
+      if (error.code==='MEMORY_INITIALIZING') return Promise.resolve(null)
+      throw error
+    }
     const tracked = Promise.resolve().then(() => typeof operation === 'function' ? operation() : operation).catch(error => {
       if (this.historyLifetime.signal.aborted && error?.name === 'AbortError') return null
       this.logger?.warn?.(`Personal-agent ${label} failed`, error)
       return null
-    })
+    }).finally(end)
     this.inFlightOperations.add(tracked)
     tracked.finally(() => this.inFlightOperations.delete(tracked)).catch(() => {})
     return tracked
@@ -109,28 +136,55 @@ export class PersonalAgentService {
 
   async initialize() {
     this.database.open()
-    this.backgroundJobs = new BackgroundJobs(this.database.db)
-    this.analysisRuns = new AnalysisRuns(this.database.db, this.context, { signal: this.historyLifetime.signal })
-    this.database.db.prepare("UPDATE session_refs SET source_kind='interaction' WHERE system='dsh' AND source_kind='personal_assistant'").run()
     this.ledger = new Ledger(this.database)
-    this.ledger.history.service = this
-    this.flags = new FeatureFlags(this.database)
-    this.loadRuntimeSettings()
-    this.historyConfig = this.resolveHistoryConfig(this.runtimeSettings)
-    this.codexImporter = new CodexHistoryImporter(this.ledger, this.historyConfig)
-    this.dshImporter = new DshHistoryImporter(this.ledger)
-    this.daemon = new CodexDaemonManager(this.config, { logger: this.logger })
-    this.adapter = new CodexAppServerAdapter(this.config, { ledger: this.ledger, logger: this.logger, authorizeMutation: method => this.isCodexMutationAuthorized(method) })
-    this.dispatcher = new OutboxDispatcher(this.ledger, this.adapter, { logger: this.logger })
-    this.approvals = new ApprovalService(this.ledger, this.adapter)
-    this.memory = new MemorySystem(this)
-    this.queryReader = new QueryReader(this.config)
-    this.recovery = this.database.recoverLocalState()
+    this.ownership = new ServiceOwnership(this)
+    this.ledger.ownership = this.ownership
+    try {
+      this.database.transaction(() => {
+        this.executionRequests = new ExecutionRequests(this)
+        this.ledger.executionRequests = this.executionRequests
+        this.codexRecovery = new CodexRecovery(this)
+        this.ownership.register()
+        const peerBusy=!!this.database.db.prepare('SELECT 1 FROM service_instances WHERE active_operations>0').get()
+        this.backgroundJobs = new BackgroundJobs(this.database.db,Date.now,{recover:!peerBusy})
+        this.analysisRuns = new AnalysisRuns(this.database.db, this.context, { signal: this.historyLifetime.signal, recover:!peerBusy })
+        this.database.db.prepare("UPDATE session_refs SET source_kind='interaction' WHERE system='dsh' AND source_kind='personal_assistant'").run()
+        this.executionRequests.repairCancelled()
+        this.ledger.history.service = this
+        this.flags = new FeatureFlags(this.database)
+        this.loadRuntimeSettings()
+        this.historyConfig = this.resolveHistoryConfig(this.runtimeSettings)
+        this.codexImporter = new CodexHistoryImporter(this.ledger, this.historyConfig)
+        this.dshImporter = new DshHistoryImporter(this.ledger)
+        this.daemon = new CodexDaemonManager(this.config, { logger: this.logger })
+        this.adapter = new CodexAppServerAdapter(this.config, { ledger: this.ledger, logger: this.logger, authorizeMutation: method => this.isCodexMutationAuthorized(method) })
+        this.dispatcher = new OutboxDispatcher(this.ledger, this.adapter, { logger: this.logger })
+        this.approvals = new ApprovalService(this.ledger, this.adapter)
+        this.memory = new MemorySystem(this)
+        this.queryReader = new QueryReader(this.config)
+        this.recovery = this.database.recoverLocalState()
+        this.codexRecovery.repairTerminal()
+        this.applyConfiguredFlags()
+        this.invalidateStaleServerRequests()
+      })
+    } catch (error) {
+      this.database.close()
+      throw error
+    }
     this.adapter.on('serverRequest', request => { if (!this.disposed && !this.memoryInitializationOperation) this.trackOperation(() => this.onServerRequest(request), 'server request') })
-    this.adapter.on('notification', notification => { if (!this.disposed && !this.memoryInitializationOperation) this.projectCodexNotification(notification) })
-    this.adapter.on('disconnected', () => { if (!this.disposed && !this.memoryInitializationOperation) this.trackOperation(() => this.handleCodexDisconnect(), 'Codex disconnect') })
-    this.applyConfiguredFlags()
-    this.invalidateStaleServerRequests()
+    this.adapter.on('notification', notification => {
+      if (this.disposed || this.memoryInitializationOperation) return
+      try { this.projectCodexNotification(notification) }
+      catch (error) { if (error.code!=='MEMORY_INITIALIZING') throw error }
+    })
+    this.adapter.on('ready', connection => {
+      if (!this.disposed) this.registerCodexConnection(connection)
+    })
+    this.adapter.on('disconnected', event => {
+      const connection = this.ownership.connection()
+      connection.connectionEpoch = event?.connectionEpoch ?? connection.connectionEpoch
+      if (!this.disposed && !this.memoryInitializationOperation) this.trackOperation(() => this.handleCodexDisconnect(connection), 'Codex disconnect')
+    })
     if (this.config.inboxRetryEnabled && !this.disposed) await this.retryInboxProjections()
     return this.health()
   }
@@ -138,13 +192,15 @@ export class PersonalAgentService {
   /** Reject new requests while destructive memory maintenance owns the ledger. */
   assertMemoryAvailable() {
     if (this.disposed) throw new Error('Personal-agent service is disposed')
+    this.ownership?.assertAvailable()
     if (this.memoryInitializationOperation) throw Object.assign(new Error('记忆正在初始化，请等待操作完成后重试。'), { code: 'MEMORY_INITIALIZING', statusCode: 409 })
   }
 
   /** Track accepted HTTP work so initialization waits for its final database access. */
   request(operation) {
     this.assertMemoryAvailable()
-    const pending = Promise.resolve().then(operation).finally(() => this.publicOperations.delete(pending))
+    const end = this.ownership.begin()
+    const pending = Promise.resolve().then(operation).finally(() => { end(); this.publicOperations.delete(pending) })
     this.publicOperations.add(pending)
     return pending
   }
@@ -152,13 +208,21 @@ export class PersonalAgentService {
   /** Return initialization progress, including an interrupted run after Host restart. */
   memoryInitializationView() {
     const status = this.backgroundJobs.state('memory-initialization')
-    return { ...status, state: status.lastError ? 'failed' : status.state ?? 'idle', running: !!this.memoryInitializationOperation }
+    return { ...status, state: status.lastError ? 'failed' : status.state ?? 'idle', running: !!this.memoryInitializationOperation || !!status.running }
   }
 
   /** Reject clearing an execution whose external outcome is still unknown. */
   assertMemoryWorkersIdle() {
+    if (!this.database.db.isTransaction) this.database.transaction(()=>this.ownership.reap())
     const active = this.database.db.prepare("SELECT execution_id FROM executions WHERE execution_state NOT IN ('succeeded','failed','cancelled','interrupted') LIMIT 1").get()
-    if (active || this.executingRequests.size || this.dshActivations.size || this.workerHandles.size || this.activeInternalExecutions.size) {
+    const preparing=this.database.db.prepare('SELECT 1 FROM execution_request_claims LIMIT 1').get()
+    const reserved = this.database.db.prepare(`SELECT 1 FROM execution_requests WHERE owner_token IS NOT NULL
+      OR request_state IN ('preparing','dispatching','interrupted','reconciling')
+      UNION ALL SELECT 1 FROM outbox WHERE outbox_state IN ('pending','sending','uncertain')
+      UNION ALL SELECT 1 FROM leases l WHERE lease_state IN ('recovery_hold','expired') OR
+        (lease_state='active' AND (execution_id IS NULL OR EXISTS (SELECT 1 FROM outbox o WHERE o.execution_id=l.execution_id)))
+      UNION ALL SELECT 1 FROM approvals WHERE approval_state='pending' LIMIT 1`).get()
+    if (active || preparing || reserved || this.executingRequests.size || this.dshActivations.size || this.workerHandles.size || this.activeInternalExecutions.size) {
       throw Object.assign(new Error('仍有执行中或待对账的任务，请先结束任务并完成对账，再初始化记忆。'), { code: 'MEMORY_WORKERS_ACTIVE', statusCode: 409 })
     }
   }
@@ -169,12 +233,16 @@ export class PersonalAgentService {
     if (this.mainSession?.reset?.operation) throw Object.assign(new Error('主会话历史正在清理，请完成后再初始化记忆。'), { code: 'MAIN_SESSION_RESETTING', statusCode: 409 })
     if (this.memoryInitializationOperation) return this.memoryInitializationView()
     this.assertMemoryAvailable()
-    this.assertMemoryWorkersIdle()
-    this.backgroundJobs.save({ name: 'memory-initialization', state: 'running', phase: 'draining', running: true, startedAt: nowIso(), cleared: false, lastError: null })
+    this.database.transaction(()=>this.ownership.reap())
+    this.database.transaction(() => {
+      this.ownership.acquireReset()
+      this.backgroundJobs.save({ name: 'memory-initialization', state: 'running', phase: 'draining', running: true, startedAt: nowIso(), cleared: false, lastError: null })
+    })
     this.memoryInitializationOperation = Promise.resolve().then(() => this.resetMemory()).catch(error => {
       this.backgroundJobs.save({ ...this.backgroundJobs.state('memory-initialization'), state: 'failed', running: false, finishedAt: nowIso(), lastError: String(error?.message ?? error) })
       this.logger?.warn?.('Personal-agent memory initialization failed', error)
     }).finally(async () => {
+      this.ownership.releaseReset()
       this.memoryInitializationOperation = null
       if (this.wechat && !this.disposed) {
         this.wechat.maintenance = false
@@ -211,9 +279,10 @@ export class PersonalAgentService {
       const mainSessionId = await this.assistantSessionTarget()
       const jobs = this.backgroundJobs.list().filter(job => job.name !== 'memory-initialization')
       phase('clearing')
-      this.database.clearManagedBackups()
+      const backups = this.database.managedBackupFiles()
       const status = this.backgroundJobs.state('memory-initialization')
       this.database.transaction(() => {
+        this.ownership.assertReset()
         const removed = this.database.clearMemoryData()
         if (mainSessionId) this.ledger.upsertSession({ system: 'dsh', externalId: mainSessionId, sourceKind: 'interaction', durability: 'durable' })
         for (const job of jobs) {
@@ -222,6 +291,7 @@ export class PersonalAgentService {
         }
         this.backgroundJobs.save({ ...status, cleared: true, removed })
       })
+      this.database.clearManagedBackups(backups)
       this.lastImport = null
       this.lastBackup = null
       this.threadEpochs.clear()
@@ -350,14 +420,21 @@ export class PersonalAgentService {
     this.assertMemoryAvailable()
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Settings must be a JSON object')
     if (this.codexToggleOperation) throw new Error('Codex settings are currently being changed')
-    if (['codexWorkerEnabled', 'codexHistoryEnabled'].some(key => Object.hasOwn(input, key) && input[key] !== this.runtimeSettings[key])) {
-      throw new Error('Use the Codex settings switch to change Codex history and worker availability')
-    }
-    const submitted = input
+    const submitted = {...input}
     if (Object.hasOwn(submitted, 'historySyncEnabled') && !Object.hasOwn(submitted, 'historyStartupSyncEnabled')) submitted.historyStartupSyncEnabled = submitted.historySyncEnabled
     if (Object.hasOwn(submitted, 'historySyncEnabled') && !Object.hasOwn(submitted, 'historyPeriodicSyncEnabled')) submitted.historyPeriodicSyncEnabled = submitted.historySyncEnabled
-    const next = resolveRuntimeSettings(submitted, this.runtimeSettings)
-    const previous = this.runtimeSettingsView().settings
+    return this.database.transaction(()=>this.applyRuntimeSettings(submitted))
+  }
+
+  applyRuntimeSettings(submitted) {
+    this.assertMemoryAvailable()
+    const saved=this.database.db.prepare('SELECT settings_json FROM runtime_settings WHERE singleton=1').get()
+    const base=saved ? {...this.runtimeSettings,...JSON.parse(saved.settings_json)} : this.runtimeSettings
+    for (const key of ['codexWorkerEnabled','codexHistoryEnabled']) {
+      if (Object.hasOwn(submitted,key) && submitted[key]!==base[key]) throw new Error('Use the Codex settings switch to change Codex history and worker availability')
+    }
+    const next = resolveRuntimeSettings(submitted, base)
+    const previous = base
     if (this.mainSession?.reset.operation && next.mainSessionTitle !== previous.mainSessionTitle) throw Object.assign(new Error('主会话历史正在清理，请完成后再修改名称。'), { code: 'MAIN_SESSION_RESETTING', statusCode: 409 })
     this.persistRuntimeSettings(next)
     if (next.mainSessionTitle !== previous.mainSessionTitle && this.mainSession?.binding()) this.mainTitleNeedsApply = true
@@ -375,7 +452,7 @@ export class PersonalAgentService {
       this.database.db.prepare(`INSERT INTO runtime_settings(singleton,settings_json,updated_at) VALUES(1,?,?)
         ON CONFLICT(singleton) DO UPDATE SET settings_json=excluded.settings_json,updated_at=excluded.updated_at`)
         .run(JSON.stringify(next), nowIso())
-      this.syncCodexWorkerFlags(next.codexWorkerEnabled)
+      if (next.codexWorkerEnabled!==this.runtimeSettings.codexWorkerEnabled) this.syncCodexWorkerFlags(next.codexWorkerEnabled)
     })
     this.runtimeSettings = next
     this.config = Object.freeze({ ...this.config, ...next, dshWorkerEnabled: next.dshWorkerEnabled, codexWorkerEnabled: next.codexWorkerEnabled, dshWorkerPresets: Object.freeze([...next.dshWorkerPresets]), workerBudgetMs: next.workerBudgetMs, routeResumeThreshold: next.routeResumeThreshold })
@@ -424,7 +501,9 @@ export class PersonalAgentService {
     if (this.disposed) return Promise.reject(new Error('Personal-agent service is disposed'))
     if (this.codexToggleOperation) throw new Error('Codex settings are currently being changed')
     let operation
+    const end=this.ownership.begin()
     operation = Promise.resolve().then(run).finally(() => {
+      end()
       if (this.codexToggleOperation === operation) this.codexToggleOperation = null
       this.publicOperations.delete(operation)
     })
@@ -502,7 +581,7 @@ export class PersonalAgentService {
   }
 
   isCodexMutationAuthorized(method) {
-    if (!this.config.codexWorkerEnabled || !this.flags.enabled('codex.daemon.connect')) return false
+    if (!currentSettings(this).codexWorkerEnabled || !this.flags.enabled('codex.daemon.connect')) return false
     if (method === 'thread/start') return this.flags.enabled('codex.new_thread.execute')
     if (method === 'thread/resume') return this.flags.enabled('routing.resume') || this.flags.enabled('routing.fork')
     if (method === 'thread/fork') return this.flags.enabled('routing.fork')
@@ -522,7 +601,8 @@ export class PersonalAgentService {
   }
 
   applyConfiguredFlags() {
-    this.database.transaction(() => this.syncCodexWorkerFlags(this.config.codexWorkerEnabled))
+    const peer=this.database.db.prepare('SELECT 1 FROM service_instances WHERE instance_id<>?').get(this.ledger.instanceId)
+    if (!peer) this.database.transaction(() => this.syncCodexWorkerFlags(this.config.codexWorkerEnabled))
     const desired = {
       'history.read': this.config.historyRead,
       'task.native': this.config.taskNative,
@@ -538,23 +618,26 @@ export class PersonalAgentService {
   /** Connect once for concurrent callers; retain failures for the settings page. */
   connectCodex() {
     if (this.disposed) throw new Error('Personal-agent service is disposed')
+    this.ownership.assertAvailable()
     this.flags.assert('codex.daemon.connect')
     if (this.codexConnectionOperation) return this.codexConnectionOperation
     this.codexConnectionError = null
+    const end = this.ownership.begin()
     const operation = Promise.resolve().then(async () => {
       const daemon = await this.daemon.ensureStarted({ signal: this.workerLifetime.signal })
       this.workerLifetime.signal.throwIfAborted()
       this.flags.assert('codex.daemon.connect')
       const server = await this.adapter.connect()
       this.workerLifetime.signal.throwIfAborted()
-      this.invalidateStaleApprovals()
-      this.invalidateStaleServerRequests()
-      const reconciliation = await this.reconcileExecutions()
+      this.registerCodexConnection(this.ownership.connection())
+      // Connection setup already owns a tracked operation, including reset's internal reconnect.
+      const reconciliation = await this.codexRecovery.resume()
       return { daemon, server, reconciliation, adapterInstanceId: this.adapter.adapterInstanceId, connectionEpoch: this.adapter.connectionEpoch }
     }).catch(error => {
       this.codexConnectionError = String(error?.message ?? error).slice(0, 1000)
       throw error
     }).finally(() => {
+      end()
       this.codexConnectionOperation = null
       this.publicOperations.delete(operation)
     })
@@ -563,88 +646,65 @@ export class PersonalAgentService {
     return operation
   }
 
-  invalidateStaleApprovals() {
-    const stale = this.database.db.prepare(`SELECT approval_id,execution_id FROM approvals
-      WHERE approval_state='pending' AND (adapter_instance_id<>? OR connection_epoch<>?)`)
-      .all(this.adapter.adapterInstanceId, this.adapter.connectionEpoch)
-    if (!stale.length) return 0
-    const ids = stale.map(row => row.execution_id)
-    const placeholders = ids.map(() => '?').join(',')
-    return this.database.transaction(() => {
-      const at = nowIso()
-      this.database.db.prepare(`UPDATE approvals SET approval_state='invalidated',decided_at=?
-        WHERE approval_state='pending' AND (adapter_instance_id<>? OR connection_epoch<>?)`)
-        .run(at, this.adapter.adapterInstanceId, this.adapter.connectionEpoch)
-      this.database.db.prepare(`UPDATE executions SET execution_state='reconciling'
-        WHERE execution_state='waiting_approval' AND execution_id IN (${placeholders})`).run(...ids)
-      this.database.db.prepare(`UPDATE leases SET lease_state='recovery_hold',heartbeat_at=?,release_reason=COALESCE(release_reason,'approval connection lost')
-        WHERE mode='write' AND lease_state='active' AND execution_id IN (${placeholders})`).run(at, ...ids)
-      this.database.db.prepare(`UPDATE attention_items SET state='resolved',updated_at=?
-        WHERE state='open' AND kind='approval_required' AND execution_id IN (${placeholders})`).run(at, ...ids)
-      return stale.length
+  registerCodexConnection(connection) {
+    this.database.transaction(() => {
+      this.ownership.reap()
+      const prior=this.database.db.prepare('SELECT * FROM service_instances WHERE instance_id=?').get(this.ledger.instanceId)
+      if (prior?.adapter_instance_id && (prior.adapter_instance_id!==connection.adapterInstanceId || prior.connection_epoch!==connection.connectionEpoch)) {
+        this.handleCodexDisconnect({adapterInstanceId:prior.adapter_instance_id,connectionEpoch:prior.connection_epoch})
+      }
+      this.ownership.connected(connection)
+      this.invalidateStaleServerRequests()
     })
   }
 
   invalidateStaleServerRequests() {
     const methods = [...APPROVAL_METHODS]
-    const placeholders = methods.map(() => '?').join(',')
     return this.database.db.prepare(`UPDATE inbox SET processed_at=?,process_error=NULL
-      WHERE processed_at IS NULL AND method IN (${placeholders})
-        AND (adapter_instance_id<>? OR connection_epoch<>?)`)
-      .run(nowIso(), ...methods, this.adapter.adapterInstanceId, this.adapter.connectionEpoch).changes
+      WHERE processed_at IS NULL AND method IN (${methods.map(()=>'?').join(',')})
+      AND NOT EXISTS (SELECT 1 FROM service_instances s WHERE s.adapter_instance_id=inbox.adapter_instance_id
+        AND s.connection_epoch=inbox.connection_epoch)`).run(nowIso(), ...methods).changes
   }
 
-  /** Retain execution and workspace ownership until native state is observed after reconnect. */
-  handleCodexDisconnect() {
-    this.threadEpochs.clear()
+  /** Retire only the connection that actually closed, including delayed close events after reconnect. */
+  handleCodexDisconnect({adapterInstanceId,connectionEpoch}=this.ownership.connection(),instanceId=this.ownership.id) {
+    const db=this.database.db
+    const local=instanceId===this.ownership.id && this.adapter.adapterInstanceId===adapterInstanceId && this.adapter.connectionEpoch===connectionEpoch
+    if (local) this.threadEpochs.clear()
     this.database.transaction(() => {
       const at=nowIso()
-      this.database.db.prepare(`UPDATE executions SET execution_state='reconciling'
-        WHERE executor_kind='codex' AND execution_state IN ('running','waiting_approval','waiting_user')`).run()
-      this.database.db.prepare(`UPDATE leases SET lease_state='recovery_hold',heartbeat_at=?,release_reason='codex_connection_lost'
-        WHERE lease_state='active' AND execution_id IN (SELECT execution_id FROM executions WHERE executor_kind='codex' AND execution_state='reconciling')`).run(at)
-      this.database.db.prepare(`UPDATE approvals SET approval_state='invalidated',decided_at=?
-        WHERE approval_state='pending' AND adapter_instance_id=? AND connection_epoch=?`).run(at,this.adapter.adapterInstanceId,this.adapter.connectionEpoch)
-      this.database.db.prepare(`UPDATE attention_items SET state='resolved',updated_at=? WHERE state='open' AND kind='approval_required'
-        AND execution_id IN (SELECT execution_id FROM executions WHERE executor_kind='codex' AND execution_state='reconciling')`).run(at)
+      const executions=db.prepare(`SELECT e.execution_id,e.execution_state FROM codex_execution_connections c JOIN executions e USING(execution_id)
+        WHERE c.instance_id=? AND c.adapter_instance_id=? AND c.connection_epoch=?
+        AND e.execution_state IN ('running','waiting_approval','waiting_user','dispatch_unknown','reconciling')`)
+        .all(instanceId,adapterInstanceId,connectionEpoch)
+      // Older local runs only recorded the lease owner. Never infer a peer's connection from its thread.
+      if (local) {
+        executions.push(...db.prepare(`SELECT DISTINCT e.execution_id,e.execution_state FROM executions e JOIN leases l USING(execution_id)
+          WHERE e.executor_kind='codex' AND e.execution_state IN ('running','waiting_approval','waiting_user','dispatch_unknown')
+          AND l.owner_instance_id=? AND NOT EXISTS (SELECT 1 FROM codex_execution_connections c WHERE c.execution_id=e.execution_id)`).all(instanceId))
+      }
+      for (const row of executions) {
+        if (instanceId===this.ownership.id && this.ownership.foreign(row.execution_id)) continue
+        if (row.execution_state!=='reconciling') this.ledger.transitionExecution(row.execution_id,'reconciling',{expectedState:row.execution_state})
+        db.prepare(`UPDATE leases SET lease_state='recovery_hold',heartbeat_at=?,release_reason='codex_connection_lost'
+          WHERE lease_state='active' AND execution_id=?`).run(at,row.execution_id)
+        db.prepare(`UPDATE execution_requests SET owner_token=NULL,owner_instance_id=NULL,updated_at=?
+          WHERE operation_execution_id=? AND owner_instance_id=? AND operation_accepted=1`).run(at,row.execution_id,instanceId)
+        db.prepare(`UPDATE approvals SET approval_state='invalidated',decided_at=? WHERE approval_state='pending'
+          AND execution_id=? AND adapter_instance_id=? AND connection_epoch=?`).run(at,row.execution_id,adapterInstanceId,connectionEpoch)
+        db.prepare(`UPDATE attention_items SET state='resolved',updated_at=? WHERE state='open' AND kind='approval_required' AND execution_id=?
+          AND NOT EXISTS (SELECT 1 FROM approvals WHERE execution_id=? AND approval_state='pending')`).run(at,row.execution_id,row.execution_id)
+      }
+      const methods=[...APPROVAL_METHODS]
+      db.prepare(`UPDATE inbox SET processed_at=?,process_error=NULL WHERE processed_at IS NULL AND method IN (${methods.map(()=>'?').join(',')})
+        AND adapter_instance_id=? AND connection_epoch=?`).run(at,...methods,adapterInstanceId,connectionEpoch)
+      db.prepare(`UPDATE service_instances SET adapter_instance_id=NULL,connection_epoch=NULL WHERE instance_id=?
+        AND adapter_instance_id=? AND connection_epoch=?`).run(instanceId,adapterInstanceId,connectionEpoch)
     })
   }
 
   async reconcileExecutions() {
-    const rows = this.database.db.prepare(`SELECT e.* FROM executions e WHERE e.executor_kind='codex' AND e.execution_state IN ('dispatch_unknown','reconciling')`).all()
-    const summary = { examined: rows.length, running: 0, terminal: 0, unresolved: 0 }
-    for (const row of rows) {
-      const execution = row.execution_state === 'dispatch_unknown'
-        ? this.ledger.transitionExecution(row.execution_id, 'reconciling', { expectedState: row.execution_state })
-        : row
-      const refs = this.database.db.prepare(`SELECT sr.external_id,sr.source_kind FROM execution_sessions es
-        JOIN session_refs sr USING(session_ref_id) WHERE es.execution_id=? AND es.role='executor' AND sr.system='codex'`).all(execution.execution_id)
-      const threads=refs.filter(ref=>ref.source_kind==='app_server_thread')
-      const turns=refs.filter(ref=>ref.source_kind==='app_server_turn')
-      const threadId=threads.length===1 ? threads[0].external_id : null
-      const turnId=turns.length===1 ? turns[0].external_id : null
-      if (!threadId || !turnId) { summary.unresolved += 1; continue }
-      try {
-        const result = await this.adapter.request('thread/read', { threadId, includeTurns: true })
-        if (result?.thread?.id!==threadId) throw new Error('Codex reconciliation returned a different thread identity')
-        let turn = result.thread.turns?.find(candidate => candidate.id === turnId)
-        if (turn?.status === 'inProgress') {
-          const resumed = await this.adapter.request('thread/resume', { threadId, excludeTurns:false })
-          if (resumed?.thread?.id !== threadId) throw new Error('Codex reconciliation resumed a different thread identity')
-          this.threadEpochs.set(threadId,this.adapter.connectionEpoch)
-          turn = resumed.thread.turns?.find(candidate => candidate.id === turnId)
-        }
-        if (!turn || !['inProgress','completed','interrupted','failed'].includes(turn.status)) { summary.unresolved += 1; continue }
-        const accepted=this.projectCodexNotification({ method: turn.status === 'inProgress' ? 'turn/started' : 'turn/completed', params: { threadId, turn } })
-        if (!accepted) summary.unresolved += 1
-        else if (turn.status === 'inProgress') summary.running += 1
-        else summary.terminal += 1
-      } catch (error) {
-        summary.unresolved += 1
-        this.openAttention({ taskId: execution.task_id, executionId: execution.execution_id, kind: 'reconciliation_failed', severity: 'high', summary: `Could not reconcile Codex execution ${execution.execution_id}`, detail: { threadId, turnId, error: cleanText(error?.message ?? error, 1000) } })
-      }
-    }
-    return summary
+    return this.request(()=>this.codexRecovery.resume())
   }
 
   /** Retry projections cooperatively; an in-flight transport reply settles before the batch stops. */
@@ -652,7 +712,9 @@ export class PersonalAgentService {
     if (this.memoryInitializationOperation) return Promise.resolve({ skipped: true, reason: 'memory-initializing' })
     if (this.inboxRetryOperation) return this.inboxRetryOperation
     if (this.disposed) return Promise.reject(new Error('Personal-agent service is disposed'))
+    const end = this.ownership.begin()
     const operation = this.retryInboxBatch().finally(() => {
+      end()
       this.inboxRetryOperation = null
       this.inFlightOperations.delete(operation)
     })
@@ -689,6 +751,9 @@ export class PersonalAgentService {
       await setImmediate(undefined, { signal })
       signal.throwIfAborted()
       if (performance.now() >= deadline) { budgetExceeded = true; break }
+      if (this.adapter.awaitingReceipt?.(row.inbox_id)) continue
+      if (this.database.db.prepare('SELECT 1 FROM service_instances WHERE instance_id<>? AND adapter_instance_id=? AND connection_epoch=?')
+        .get(this.ledger.instanceId,row.adapter_instance_id,row.connection_epoch)) continue
       const claimed = this.database.db.prepare(`UPDATE inbox SET retry_attempts=retry_attempts+1,last_attempt_at=?
         WHERE inbox_id=? AND processed_at IS NULL AND retry_attempts<?`).run(nowIso(), row.inbox_id, config.inboxRetryLimit)
       if (!claimed.changes) continue
@@ -723,8 +788,9 @@ export class PersonalAgentService {
       return
     }
     const params = request.params ?? {}
-    const execution = this.findExecution(params, { claimPendingTurn: true })
-    if (!execution) {
+    if (![this.adapter,this.approvals.adapter].some(adapter=>request.handle.adapterInstanceId===adapter.adapterInstanceId && request.handle.connectionEpoch===adapter.connectionEpoch)) return
+    const execution = this.database.transaction(()=>this.findExecution(params))
+    if (!execution || ['succeeded','failed','interrupted','cancelled'].includes(execution.execution_state)) {
       try {
         await this.adapter.replyToServerRequest(request.handle, { error: { code: -32001, message: 'No authorized execution owns this request' } })
         complete()
@@ -735,6 +801,8 @@ export class PersonalAgentService {
     }
     try {
       this.database.transaction(() => {
+        if (!this.ownership.current(execution.execution_id,request.handle)) throw new Error('Approval belongs to another Codex connection')
+        this.ownership.bind(execution.execution_id,request.handle)
         const approval = this.approvals.capture({ executionId: execution.execution_id, handle: request.handle, method: request.method, params })
         const current = this.database.db.prepare('SELECT execution_state FROM executions WHERE execution_id=?').get(execution.execution_id)
         if (current.execution_state !== 'waiting_approval') this.ledger.transitionExecution(execution.execution_id, 'waiting_approval', { expectedState: current.execution_state })
@@ -753,12 +821,44 @@ export class PersonalAgentService {
     }
   }
 
+  /** Only newly persisted notifications from this dispatch may follow its validated executor pair. */
+  projectDispatchInbox(dispatch) {
+    const {executionId,threadId,outboxId,adapterInstanceId,connectionEpoch}=dispatch
+    const db=this.database.db
+    const read=db.prepare(`SELECT method,payload_json FROM inbox WHERE inbox_id=? AND processed_at IS NULL
+      AND adapter_instance_id=? AND connection_epoch=? AND process_error IS NULL AND method IN ('turn/started','turn/completed')`)
+    this.database.transaction(()=>{
+      if (!this.ownership.current(executionId,dispatch) || !this.ownership.current(executionId)) return
+      const pair=this.codexRecovery.identity(executionId)
+      if (!pair || pair.threadId!==threadId || !db.prepare(`SELECT 1 FROM outbox WHERE outbox_id=? AND execution_id=?
+        AND method='turn/start' AND outbox_state IN ('acknowledged','uncertain')`).get(outboxId,executionId)) return
+      for (const inboxId of dispatch.inboxIds) {
+        const row=read.get(inboxId,adapterInstanceId,connectionEpoch)
+        if (!row) continue
+        const params=parseJson(row.payload_json)
+        if (params?.threadId!==threadId || params.turn?.id!==pair.turnId) continue
+        this.projectCodexNotification({method:row.method,params,inboxId})
+      }
+    })
+  }
+
   projectCodexNotification(notification = {}) {
+    return this.database.transaction(()=>{
+      this.ownership.assertAvailable()
+      if (this.codexRecovery.conflictingNotification(notification)) {
+        this.ledger.failInbox(notification.inboxId,'Conflicting Turn identities during dispatch. Inspect the original operation.')
+        return false
+      }
+      return this._projectCodexNotification(notification)
+    })
+  }
+
+  _projectCodexNotification(notification) {
     const { method, params = {}, inboxId = null } = notification ?? {}
     let execution = null
-    let turnId = params?.turn?.id ?? params?.turnId ?? null
+    const turnId = params?.turn?.id ?? params?.turnId ?? null
     const complete = () => this.database.transaction(() => {
-      if (execution && method==='turn/completed') {
+      if (execution && method==='turn/completed' && !this.database.db.prepare('SELECT 1 FROM execution_results WHERE execution_id=?').get(execution.execution_id)) {
         const terminal=this.database.db.prepare('SELECT execution_state FROM executions WHERE execution_id=?').get(execution.execution_id)
         if (['succeeded','failed','interrupted','cancelled'].includes(terminal?.execution_state)) {
           const output=JSON.stringify(params.turn)
@@ -768,7 +868,9 @@ export class PersonalAgentService {
           if (!this.database.db.prepare('SELECT 1 FROM acceptance_results WHERE execution_id=? LIMIT 1').get(execution.execution_id)) {
             this.ledger.recordAcceptance(execution.execution_id,{state:'pending',summary:'Worker result requires explicit verification',evidenceIds:[evidenceId]})
           }
-          this.results?.record(execution.execution_id,{taskId:execution.task_id,executionId:execution.execution_id,threadId:params.threadId,turnId,state:terminal.execution_state,output,evidenceId,acceptanceRequired:true})
+          // Startup can replay the Inbox before the Host installs its Session projection.
+          const results=this.results ?? new ExecutionResults(this)
+          results.record(execution.execution_id,{taskId:execution.task_id,executionId:execution.execution_id,threadId:params.threadId,turnId,state:terminal.execution_state,output,evidenceId,acceptanceRequired:true})
           queueMicrotask(()=>{void this.results?.kick()})
         }
       }
@@ -778,62 +880,72 @@ export class PersonalAgentService {
       return true
     })
     try {
-      if (['thread/closed','thread/deleted','thread/archived'].includes(method) || method === 'thread/status/changed' && params.status?.type === 'notLoaded') this.threadEpochs.delete(params.threadId)
-      if (method === 'thread/tokenUsage/updated') {
-        execution = this.findExecution(params)
-        if (execution && params.tokenUsage) this.database.db.prepare('INSERT OR REPLACE INTO execution_usage VALUES(?,?,?,?,?,?)')
-          .run(execution.execution_id, 'codex-turn-tokens', null, null, JSON.stringify(params.tokenUsage), nowIso())
-      }
-      if (method === 'item/completed') {
-        execution = this.findExecution(params)
-        if (execution && params.item) this.ledger.ingestSource({ sourceSystem: 'codex', sourceKind: 'worker_item', externalId: params.threadId, sourceUri: `codex://thread/${params.threadId}`, sourceLocator: `turn:${params.turnId}:item:${params.item.id}`, sourceIdentity: sha256(JSON.stringify(params.item)), text: JSON.stringify(params.item), taskId: execution.task_id, executionId: execution.execution_id, trustLevel: 'local' })
-      }
-      if (!['turn/started','turn/completed'].includes(method)) {
-        return complete()
-      }
-      if (!turnId) throw new Error('Codex turn notification has no turn id')
-      execution = this.findExecution(params, { claimPendingTurn: method === 'turn/started' })
-      if (!execution) throw new Error(`No execution is attached to Codex turn ${turnId}`)
-      this.ledger.heartbeatExecution(execution.execution_id, this.config.leaseTtlMs)
-      if (method === 'turn/started' && ['dispatch_pending','dispatch_unknown','reconciling'].includes(execution.execution_state)) {
-        this.ledger.transitionExecution(execution.execution_id, 'running', { expectedState: execution.execution_state, startedAt: params.turn?.startedAt ? new Date(params.turn.startedAt * 1000).toISOString() : undefined })
-        return complete()
-      }
-      if (method !== 'turn/completed') return complete()
-      const timer = this.workerTimers.get(execution.execution_id)
-      if (timer) { clearTimeout(timer); this.workerTimers.delete(execution.execution_id) }
-      const status = params.turn?.status
-      const next = status === 'completed' ? 'succeeded' : status === 'interrupted' ? 'interrupted' : status === 'failed' ? 'failed' : null
-      if (!next) return complete()
-      if (['succeeded','failed','cancelled','interrupted'].includes(execution.execution_state)) {
-        if (execution.execution_state !== next) throw new Error(`Codex turn terminal state conflicts with execution state ${execution.execution_state}`)
-        const lease = this.database.db.prepare(`SELECT lease_id FROM leases WHERE execution_id=? AND lease_state IN ('active','recovery_hold')`).get(execution.execution_id)
-        if (lease) this.ledger.releaseLease(lease.lease_id, 'terminal')
+      return this.database.transaction(()=>{
+        if (['thread/closed','thread/deleted','thread/archived'].includes(method) || method === 'thread/status/changed' && params.status?.type === 'notLoaded') this.threadEpochs.delete(params.threadId)
+        if (method === 'thread/tokenUsage/updated') {
+          execution = this.findExecution(params)
+          if (execution && params.tokenUsage) this.database.db.prepare('INSERT OR REPLACE INTO execution_usage VALUES(?,?,?,?,?,?)')
+            .run(execution.execution_id, 'codex-turn-tokens', null, null, JSON.stringify(params.tokenUsage), nowIso())
+        }
+        if (method === 'item/completed') {
+          execution = this.findExecution(params)
+          if (execution && params.item) this.ledger.ingestSource({ sourceSystem: 'codex', sourceKind: 'worker_item', externalId: params.threadId, sourceUri: `codex://thread/${params.threadId}`, sourceLocator: `turn:${params.turnId}:item:${params.item.id}`, sourceIdentity: sha256(JSON.stringify(params.item)), text: JSON.stringify(params.item), taskId: execution.task_id, executionId: execution.execution_id, trustLevel: 'local' })
+        }
+        if (!['turn/started','turn/completed'].includes(method)) {
+          return complete()
+        }
+        if (!turnId) throw new Error('Codex turn notification has no turn id')
+        if (method==='turn/started' && params.turn?.status!=='inProgress') throw new Error('Invalid running turn')
+        if (method==='turn/completed' && !['completed','failed','interrupted'].includes(params.turn?.status)) throw new Error('Invalid terminal turn')
+        execution = this.findExecution(params,notification.dispatch)
+        if (notification.dispatch && execution?.execution_id!==notification.dispatch.executionId) return false
+        if (!execution) throw new Error(`No execution is attached to Codex turn ${turnId}`)
+        const id=execution.execution_id
+        const binding=this.database.db.prepare('SELECT * FROM codex_execution_connections WHERE execution_id=?').get(id)
+        if (inboxId && binding && !this.database.db.prepare('SELECT 1 FROM inbox WHERE inbox_id=? AND adapter_instance_id=? AND connection_epoch=?')
+          .get(inboxId,binding.adapter_instance_id,binding.connection_epoch)) {
+          this.ledger.completeInbox(inboxId)
+          return false
+        }
+        if (['succeeded','failed','cancelled','interrupted'].includes(execution.execution_state)) {
+          if (inboxId) this.ledger.completeInbox(inboxId)
+          return true
+        }
+        const outbox=this.database.db.prepare('SELECT outbox_state FROM outbox WHERE execution_id=?').get(id)
+        if (outbox?.outbox_state==='sending' && method==='turn/completed') return false
+        if (outbox?.outbox_state==='uncertain' && !binding) throw new Error('Awaiting a current Codex connection')
+        const pair={threadId:params.threadId,turnId}
+        if (method==='turn/started' && binding && outbox?.outbox_state!=='sending') {
+          this.codexRecovery.observeRunning(id,pair,notification.source==='reconciliation'?'thread/resume':'turn/started')
+        }
+        this.codexRecovery.confirm(id,pair,params.turn.status,notification.source ?? 'notification')
+        this.ledger.heartbeatExecution(id, this.config.leaseTtlMs)
+        if (method === 'turn/started' && ['dispatch_pending','dispatch_unknown','reconciling'].includes(execution.execution_state)) {
+          this.ledger.transitionExecution(execution.execution_id, 'running', { expectedState: execution.execution_state, startedAt: params.turn?.startedAt ? new Date(params.turn.startedAt * 1000).toISOString() : undefined })
+          return complete()
+        }
+        if (method !== 'turn/completed') return complete()
+        const status = params.turn?.status
+        const next = status === 'completed' ? 'succeeded' : status === 'interrupted' ? 'interrupted' : status === 'failed' ? 'failed' : null
+        if (execution.execution_state==='planned') throw new Error('Codex execution has not been dispatched')
+        if (['dispatch_pending','dispatch_unknown'].includes(execution.execution_state)) {
+          const running = this.ledger.transitionExecution(execution.execution_id, 'running', { expectedState: execution.execution_state })
+          execution.execution_state = running.execution_state
+        }
+        this.ledger.transitionExecution(execution.execution_id, next, {
+          expectedState: execution.execution_state,
+          resultClass: status,
+          failureCode: params.turn?.error?.codexErrorInfo ?? (status === 'failed' ? 'codex_turn_failed' : null),
+          failureDetail: params.turn?.error ? JSON.stringify(params.turn.error) : null,
+          finishedAt: params.turn?.completedAt ? new Date(params.turn.completedAt * 1000).toISOString() : undefined,
+        })
+        this.codexRecovery.finish(id,'terminal')
         if (next === 'succeeded') {
           const task = this.database.db.prepare('SELECT task_state FROM tasks WHERE task_id=?').get(execution.task_id)
           if (task && ['open','active'].includes(task.task_state)) this.ledger.transitionTask(execution.task_id, 'waiting', task.task_state)
         }
         return complete()
-      }
-      if (!['dispatch_pending','dispatch_unknown','running','reconciling','waiting_approval','waiting_user'].includes(execution.execution_state)) return complete()
-      if (['dispatch_pending','dispatch_unknown'].includes(execution.execution_state)) {
-        const running = this.ledger.transitionExecution(execution.execution_id, 'running', { expectedState: execution.execution_state })
-        execution.execution_state = running.execution_state
-      }
-      this.ledger.transitionExecution(execution.execution_id, next, {
-        expectedState: execution.execution_state,
-        resultClass: status,
-        failureCode: params.turn?.error?.codexErrorInfo ?? (status === 'failed' ? 'codex_turn_failed' : null),
-        failureDetail: params.turn?.error ? JSON.stringify(params.turn.error) : null,
-        finishedAt: params.turn?.completedAt ? new Date(params.turn.completedAt * 1000).toISOString() : undefined,
       })
-      const lease = this.database.db.prepare(`SELECT lease_id FROM leases WHERE execution_id=? AND lease_state IN ('active','recovery_hold')`).get(execution.execution_id)
-      if (lease) this.ledger.releaseLease(lease.lease_id, 'terminal')
-      if (next === 'succeeded') {
-        const task = this.database.db.prepare('SELECT task_state FROM tasks WHERE task_id=?').get(execution.task_id)
-        if (task && ['open','active'].includes(task.task_state)) this.ledger.transitionTask(execution.task_id, 'waiting', task.task_state)
-      }
-      return complete()
     } catch (error) {
       const message = cleanText(error?.message ?? error, 1000)
       let failureRecorded = false
@@ -855,45 +967,15 @@ export class PersonalAgentService {
     }
   }
 
-  findExecution(params, { claimPendingTurn = false } = {}) {
-    const turnId = params.turn?.id ?? params.turnId ?? null
-    if (turnId) {
-      const byTurn = this.database.db.prepare(`SELECT e.* FROM executions e
-        JOIN execution_sessions es USING(execution_id)
-        JOIN session_refs sr USING(session_ref_id)
-        WHERE sr.system='codex' AND sr.source_kind='app_server_turn' AND sr.external_id=?
-        ORDER BY e.attempt_no DESC LIMIT 1`).get(turnId)
-      if (byTurn) {
-        if (params.threadId && !this.database.db.prepare(`SELECT 1 FROM execution_sessions es JOIN session_refs s USING(session_ref_id)
-          WHERE es.execution_id=? AND es.role='executor' AND s.system='codex' AND s.source_kind='app_server_thread' AND s.external_id=?`).get(byTurn.execution_id,params.threadId)) return null
-        return byTurn
-      }
-      if (!claimPendingTurn || !params.threadId) return null
-      const candidates = this.database.db.prepare(`SELECT DISTINCT e.* FROM executions e
-        JOIN execution_sessions es USING(execution_id)
-        JOIN session_refs sr USING(session_ref_id)
-        JOIN outbox o USING(execution_id)
-        WHERE sr.system='codex' AND sr.source_kind='app_server_thread' AND sr.external_id=?
-          AND o.method='turn/start'
-          AND e.execution_state IN ('dispatch_pending','dispatch_unknown','reconciling')
-          AND NOT EXISTS (
-            SELECT 1 FROM execution_sessions turn_es
-            JOIN session_refs turn_sr USING(session_ref_id)
-            WHERE turn_es.execution_id=e.execution_id AND turn_sr.system='codex' AND turn_sr.source_kind='app_server_turn'
-          )
-        ORDER BY e.attempt_no DESC LIMIT 2`).all(params.threadId)
-      if (candidates.length !== 1) return null
-      const turn = this.ledger.upsertSession({ system: 'codex', externalId: turnId, sourceKind: 'app_server_turn', durability: 'durable' })
-      this.ledger.attachExecutionSession(candidates[0].execution_id, turn.sessionRefId, { role: 'executor' })
-      return candidates[0]
-    }
-    if (params.threadId) return this.database.db.prepare(`SELECT e.* FROM executions e
-      JOIN execution_sessions es USING(execution_id)
-      JOIN session_refs sr USING(session_ref_id)
-      WHERE sr.system='codex' AND sr.source_kind='app_server_thread' AND sr.external_id=?
-        AND e.execution_state NOT IN ('succeeded','failed','cancelled','interrupted')
-      ORDER BY e.attempt_no DESC LIMIT 1`).get(params.threadId)
-    return null
+  findExecution(params, dispatch=null) {
+    const turnId=params.turn?.id ?? params.turnId
+    if (!turnId || !params.threadId || (params.turnId!==undefined && params.turnId!==turnId)) return null
+    const owners=this.codexRecovery.turnOwners(turnId)
+    if (!owners.length) return this.codexRecovery.attachEarly(params,dispatch)
+    const row=owners[0]
+    if (owners.length!==1 || !this.ownership.current(row.execution_id)) return null
+    const pair=this.codexRecovery.identity(row.execution_id)
+    return pair?.threadId===params.threadId && pair.turnId===turnId ? row : null
   }
 
   openAttention({ taskId = null, executionId = null, kind, severity, summary, detail = {} }) {
@@ -923,6 +1005,7 @@ export class PersonalAgentService {
       if (codexOnly || Object.hasOwn(result, 'dsh')) return result
       return this.importHistory({ full, initialization })
     }
+    const end = this.ownership.begin()
     this.importing = this.backgroundJobs.run('history', async () => {
       const config = this.historyConfig
       const importer = this.codexImporter
@@ -948,7 +1031,7 @@ export class PersonalAgentService {
       const result = { at: nowIso(), cutoff: new Date(window.cutoff).toISOString(), retentionDays: config.historyRetentionDays, codex, ...(codexOnly ? {} : { dsh }) }
       this.lastImport = { ...this.lastImport, ...result }
       return result
-    }).finally(() => { this.importing = null })
+    }).finally(() => { end(); this.importing = null })
     return this.importing
   }
 
@@ -1104,6 +1187,7 @@ export class PersonalAgentService {
   }
 
   createBackup({ verify = true } = {}) {
+    this.assertMemoryAvailable()
     const name = `ledger-${new Date().toISOString().replaceAll(':','-')}.sqlite`
     const backup = this.database.backup(this.database.backupPath(name))
     const verification = verify ? this.database.validateManagedBackup(name) : null
@@ -1124,9 +1208,15 @@ export class PersonalAgentService {
   /** Execute a snapshot read off the Host thread; no background service runs in the reader. */
   readQuery(kind, args = {}, { signal = null } = {}) {
     this.assertMemoryAvailable()
-    const { signal: inputSignal, ...input } = args
+    this.assertExecutionRequestDiscovery(args)
+    const { signal: inputSignal, _executionDiscovery, _executionAdmission, ...input } = args
+    if (kind === 'discover' && _executionDiscovery) Object.assign(input, {
+      query: _executionDiscovery.query, queryWeights: _executionDiscovery.queryWeights ?? undefined,
+      limit: _executionDiscovery.limit, offset: _executionDiscovery.offset,
+    })
     const settings = Object.fromEntries(['maxHistoryRecordBytes','memoryExtractionRetryLimit','memorySearchDefaultLimit','memorySearchMaxLimit','memoryContextOutputChars','routeCandidateLimit','routeResumeThreshold'].map(key => [key, this.config[key]]))
-    return this.queryReader.run({ kind, args: input, now: this.ledger.clock(), settings, extractionRunning: !!this.memory.running, historyRead: this.flags.enabled('history.read') }, { signal: signal ?? inputSignal })
+    const end = this.ownership.begin()
+    return this.queryReader.run({ kind, args: input, now: this.ledger.clock(), settings, extractionRunning: !!this.memory.running, historyRead: this.flags.enabled('history.read') }, { signal: signal ?? inputSignal }).finally(end)
   }
 
   backgroundModelSelection(config, policyName) {
@@ -1172,27 +1262,108 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
   }
 
   nativeRequestResult(triggerId) {
-    const row = this.database.db.prepare(`SELECT e.execution_id,e.task_id,e.execution_state,e.executor_kind,r.route_decision_id FROM route_decisions r JOIN executions e ON e.route_decision_id=r.route_decision_id WHERE r.trigger_id=? ORDER BY e.attempt_no DESC LIMIT 1`).get(triggerId)
-    return row ? { repeated: true, triggerId, routeDecisionId: row.route_decision_id, taskId: row.task_id, executionId: row.execution_id, executionState: row.execution_state, worker: row.executor_kind } : null
+    return this.executionRequests.result(triggerId)
   }
 
-  priorExecutionRequest(triggerId) {
-    const decision = this.database.db.prepare(`SELECT route_decision_id,task_id,semantic_action,delivery_action,reason_codes_json,explanation,decided_at
-      FROM route_decisions WHERE trigger_id=? ORDER BY decided_at DESC LIMIT 1`).get(triggerId)
-    if (!decision) return null
-    const executions = this.database.db.prepare(`SELECT execution_id,attempt_no,execution_state,result_class,failure_code,started_at,finished_at
-      FROM executions WHERE route_decision_id=? ORDER BY attempt_no`).all(decision.route_decision_id)
-    const retryable = executions.length === 0 || executions.every(item => ['failed','cancelled','interrupted'].includes(item.execution_state))
-    if (retryable) return null
-    return {
-      repeated: true,
-      triggerId,
-      routeDecisionId: decision.route_decision_id,
-      taskId: decision.task_id,
-      decision: { semanticAction: decision.semantic_action, deliveryAction: decision.delivery_action, reasonCodes: parseJson(decision.reason_codes_json, []), explanation: decision.explanation },
-      executions,
+  /** Re-read only the execution bound to the already validated caller, scope and fingerprint. */
+  requestExecutionResult(args) {
+    const admitted=args._executionAdmission
+    if (!admitted) return null
+    const trigger=this.database.db.prepare('SELECT content_hash FROM triggers WHERE trigger_id=?').get(args._triggerId)
+    const records=this.database.db.prepare("SELECT payload_json FROM events WHERE aggregate_type='execution_request' AND aggregate_id=? AND event_type='execution.request_bound'").all(args._triggerId)
+    if (records.length!==1 || trigger?.content_hash!==EXECUTION_REQUEST_BINDING_PREFIX+sha256(records[0].payload_json)
+      || parseJson(records[0].payload_json)?.fingerprint!==admitted.fingerprint) throw invalidExecutionRequestBinding()
+    const owner=this.database.db.prepare('SELECT owner_token FROM execution_requests WHERE trigger_id=?').get(args._triggerId)
+    if (admitted.token && owner?.owner_token===admitted.token) return null
+    return this.nativeRequestResult(args._triggerId)
+  }
+
+  /** Recheck request replay and task occupancy before atomic writes; the transaction does not await asynchronous work. */
+  admitExecution(args,write,check=executionAuthority(this,args)) {
+    const admitted=args._executionAdmission
+    const result=this.database.transaction(()=>{
+      this.assertMemoryAvailable()
+      const prior=this.requestExecutionResult(args)
+      if (prior && !admitted.owned.has(prior.executionId)) return {replay:prior}
+      if (admitted?.token) this.executionRequests.assertOwner(args)
+      this.assertExecutionRequestDiscovery(args)
+      if (admitted && !admitted.owned.size) {
+        const target=args._taskAssociation?.target??args._executionTarget
+        const blocked=inspectTaskAdmission(this,target,args,{reservation:args._triggerId})
+        if (blocked) return {blocked}
+        const plan=args._taskAssociation
+        if (plan) {
+          const task=plan.taskId ? this.ledger.getTask(plan.taskId) : null
+          const linked=plan.target.sourceKey ? this.database.db.prepare('SELECT task_id FROM task_sources WHERE source_key=?').get(plan.target.sourceKey) : null
+          if (task?.state!== (plan.taskState??undefined) || (linked?.task_id??null)!==plan.linkedTaskId) return {blocked:{blocked:true,code:'EXECUTION_TARGET_CHANGED',reason:'任务或来源关联在准备期间发生变化，请重新查询。',target}}
+        }
+        if (target?.sessionRefId) {
+          const running=this.database.db.prepare("SELECT 1 FROM execution_sessions x JOIN executions e USING(execution_id) WHERE x.session_ref_id=? AND x.role='executor' AND e.execution_state IN ('planned','dispatch_pending','dispatch_unknown','reconciling','running','waiting_approval','waiting_user') LIMIT 1").get(target.sessionRefId)
+          const correction=target.sourceSystem==='codex' && args.kind==='correction' && args.sessionAction!=='new' && args.sessionAction!=='fork' && !args.forceFork
+          if (running && !correction) return {blocked:{blocked:true,waiting:true,code:'EXECUTION_SESSION_BUSY',reason:'原会话在准备期间已开始执行，请等待完成。',target}}
+        }
+      }
+      const replay=this.executionRequests.claim(args)
+      if (replay) return {replay}
+      check()
+      return {value:write()}
+    })
+    if (result.value?.executionId && admitted) { admitted.owned.add(result.value.executionId); admitted.accepted=true }
+    return result
+  }
+
+  /** Own the request and a path lease while capturing; project and baseline writes wait for final admission. */
+  async prepareExecutionWorkspace(args,{signal=null}={}) {
+    if (args._executionAdmission) {
+      const accepted=this.admitExecution(args,()=>({}))
+      if (!accepted.value) return accepted
+    }
+    const project=this.ledger.resolveProject({name:args.projectName,canonicalPath:args.workspacePath})
+    const lease=this.database.transaction(()=>{
+      if (args._executionAdmission) this.executionRequests.assertOwner(args)
+      const lease=this.ledger.acquireLease({resourceKey:`workspace:${args.workspacePath}`,locationId:null,ttlMs:this.config.leaseTtlMs})
+      if (args._executionAdmission) {
+        this.database.db.prepare('UPDATE execution_requests SET lease_id=?,updated_at=? WHERE trigger_id=?').run(lease.leaseId,nowIso(),args._triggerId)
+        this.ledger.appendEvent('execution_request',args._triggerId,'execution.workspace_preparing',{leaseId:lease.leaseId,workspacePath:args.workspacePath})
+      }
+      return lease
+    })
+    try {
+      const baseline=await captureWorkspaceBaseline(args.workspacePath,{relevantPaths:args.relevantPaths??[]})
+      signal?.throwIfAborted()
+      if (args._executionAdmission) this.executionRequests.assertOwner(args)
+      this.assertExecutionRequestDiscovery(args)
+      if (!baseline.captureComplete) throw new Error('Workspace baseline is incomplete')
+      return {value:{baseline,leaseId:lease.leaseId,project}}
+    } catch (error) {
+      this.ledger.releaseLease(lease.leaseId,'quiescent')
+      throw error
     }
   }
+
+  /** Persist only a complete snapshot together with its Execution and adopted project location. */
+  commitExecutionWorkspace(args,prepared=null) {
+    if (!args.workspacePath) return {locationId:null,baselineId:null,leaseId:null}
+    const project=this.ledger.commitProject(prepared?.project??args._executionProject)
+    if (!prepared) return {locationId:project.locationId,baselineId:null,leaseId:null}
+    this.database.db.prepare('UPDATE leases SET workspace_location_id=? WHERE lease_id=? AND execution_id IS NULL AND lease_state=\'active\'')
+      .run(project.locationId,prepared.leaseId)
+    return {locationId:project.locationId,baselineId:this.ledger.saveBaseline(project.locationId,prepared.baseline),leaseId:prepared.leaseId}
+  }
+
+  executionRequestSource(args,agent) {
+    const row=args._triggerId && this.database.db.prepare('SELECT source_session_ref_id FROM triggers WHERE trigger_id=?').get(args._triggerId)
+    return row ? (row.source_session_ref_id ? {sessionRefId:row.source_session_ref_id} : null) : this.bindCurrentSession(null,agent)
+  }
+
+  /** Attach the caller already recorded by request registration, without observing its directory again. */
+  attachExecutionCaller(args,taskId,agent) {
+    const session=this.executionRequestSource(args,agent)
+    if (session) this.ledger.attachTaskSession(taskId,session.sessionRefId,{relation:this.isAssistantSession(agent?.session?.id)?'primary':'interaction',confidence:1})
+    return session
+  }
+
+  priorExecutionRequest(triggerId) { return this.nativeRequestResult(triggerId) }
 
   activateTask(taskId) {
     let task = this.ledger.getTask(taskId)
@@ -1210,7 +1381,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
 
   async canonicalWorkspacePath(workspacePath, { requireAllowed = false, allowMissing = false } = {}) {
     const canonical = await canonicalDirectory(workspacePath, { allowMissing })
-    if (requireAllowed) await assertAllowedDirectory(canonical, this.config.allowedWorkspaceRoots)
+    if (requireAllowed) await assertAllowedDirectory(canonical, currentSettings(this).allowedWorkspaceRoots)
     return canonical
   }
 
@@ -1274,13 +1445,26 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     return params
   }
 
-  executionRequestFingerprint(args, { codexMutationAuthority = false, callerWorkspaceRoot = null, agent = null, query } = {}) {
+  /** Fingerprint effective discovery inputs; legacy mode is exclusively for matching the two released hashes. */
+  executionRequestFingerprint(args, { codexMutationAuthority = false, callerWorkspaceRoot = null, agent = null, query, discovery, legacy = false } = {}) {
     const fields = ['intent','sessionAction','sessionChangeQuote','sessionTaskId','sessionId','sourceSystem','newTask','requestId','objective','taskId','stepId','projectId','workspacePath','worker','provider','agentPreset','model','modelProvider','effort','personality','developerInstructions','constraints','acceptance','requiredArtifacts','requestedCapabilities','mutatesWorkspace','forceNew','forceFork','kind','relevantPaths']
     const request = Object.fromEntries(fields.map(key => [key, args[key] ?? null]))
-    if (query !== undefined) request.query = query
-    return sha256(JSON.stringify({ request, authority: codexMutationAuthority ? 'operator' : 'restricted', callerWorkspaceRoot, sessionId: agent?.session?.id ?? null }))
+    if (legacy) {
+      if (query !== undefined) request.query = query
+    } else Object.assign(request, discovery ?? resolveExecutionRequestDiscovery(args, { usesQuery: usesExecutionSearch(this, args), candidateLimit: this.config.routeCandidateLimit }))
+    return sha256(JSON.stringify({ ...(legacy ? {} : { version: 3 }), request, authority: codexMutationAuthority ? 'operator' : 'restricted', callerWorkspaceRoot, sessionId: agent?.session?.id ?? null }))
   }
 
+  /** Current controls must still permit the registered discovery before a query or new execution is admitted. */
+  assertExecutionRequestDiscovery(args) {
+    if (args._executionAdmission?.accepted) return
+    const fixed = args._executionDiscovery
+    if (fixed && (fixed.usesQuery !== (fixed.searchEligible && this.flags.enabled('history.read')) || fixed.limit > this.config.routeCandidateLimit)) {
+      throw changedExecutionRequestConfig()
+    }
+  }
+
+  /** Validate before admission; replays use the first admission's discovery settings and never redispatch an Execution. */
   async executeObjective(args, { codexMutationAuthority = false, callerWorkspaceRoot = null, agent = null, signal = null } = {}) {
     if (this.disposed) throw new Error('Personal-agent service is disposed')
     const normalized = { ...args, requestId: args.requestId || newId('request') }
@@ -1289,34 +1473,72 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     const authority = { codexMutationAuthority, callerWorkspaceRoot, agent }
     const key = `${codexMutationAuthority ? 'operator' : 'restricted'}:${agent?.session?.id ?? 'operator'}:${requestId}`
     const dedupeKey = `worker-request:${key}`
-    const readPrior = triggerId => {
-      const prior = this.nativeRequestResult(triggerId)
-      if (prior) return { ...prior, result: parseJson(this.database.db.prepare('SELECT result_json FROM execution_results WHERE execution_id=?').get(prior.executionId)?.result_json, null) }
-      return null
-    }
-    const usesQuery = usesExecutionSearch(this, normalized)
-    if (usesQuery && !this.executingRequests.has(key)) {
+    const conflict = () => { throw new Error('Request id is already bound to a different payload or authority scope') }
+    const readPrior = triggerId => this.nativeRequestResult(triggerId)
+    const searchEligible = !normalized.taskId && !normalized.explicitTaskId && !normalized.sessionTaskId && !normalized.sessionId
+    const callerId=cleanText(agent?.session?.id,500)
+    const callerSession=callerId ? this.ledger.resolveSession({system:'dsh',externalId:callerId,sourceKind:'interaction',cwd:agent?.session?.header?.cwd??null,durability:'durable',nativeStatus:'active'}) : null
+    // BEGIN IMMEDIATE covers recognition, first binding and the independent trigger marker, before any await or dispatch.
+    const admitted = this.database.transaction(() => {
+      this.assertMemoryAvailable()
       const previous = this.database.db.prepare('SELECT trigger_id,content_hash FROM triggers WHERE dedupe_key=?').get(dedupeKey)
-      // The old fingerprint lacked the query. Use it only to return an existing execution.
-      if (previous?.content_hash === sha256(this.executionRequestFingerprint(normalized, authority))) {
-        const prior = readPrior(previous.trigger_id)
-        if (prior) return prior
+      const registrations = previous ? this.database.db.prepare("SELECT payload_json FROM events WHERE aggregate_type='execution_request' AND aggregate_id=? AND event_type='execution.request_bound'").all(previous.trigger_id) : []
+      const registration = registrations[0]
+      const marked = previous?.content_hash?.startsWith(EXECUTION_REQUEST_BINDING_PREFIX)
+      if (registrations.length > 1 || marked && !registration) throw invalidExecutionRequestBinding()
+      const binding = registration ? parseJson(registration.payload_json) : null
+      if (registration && (!binding || binding.version !== 3 || typeof binding.fingerprint !== 'string' || !/^[a-f0-9]{64}$/u.test(binding.fingerprint)
+        || typeof binding.contentHash !== 'string' || !/^[a-f0-9]{64}$/u.test(binding.contentHash)
+        || typeof binding.basis?.usesQuery !== 'boolean' || !Number.isSafeInteger(binding.basis.candidateLimit) || binding.basis.candidateLimit < 1
+        || previous.content_hash !== (marked ? EXECUTION_REQUEST_BINDING_PREFIX + sha256(registration.payload_json) : binding.contentHash))) {
+        throw invalidExecutionRequestBinding()
       }
-    }
-    const query = usesQuery ? requireExecutionQuery(normalized.query) : undefined
-    if (usesQuery) normalized.query = query
-    const keyFingerprint = this.executionRequestFingerprint(normalized, { ...authority, query })
-    if (this.executingRequests.has(key)) {
+      let prior = previous ? readPrior(previous.trigger_id) : null
+      if (previous && !registration) {
+        const legacyWithoutQuery = previous.content_hash === sha256(this.executionRequestFingerprint(normalized, { ...authority, legacy: true }))
+        const query = typeof normalized.query === 'string' ? normalized.query.trim() : undefined
+        const legacyWithQuery = searchEligible && query !== undefined && previous.content_hash === sha256(this.executionRequestFingerprint(normalized, { ...authority, legacy: true, query }))
+        if (!legacyWithoutQuery && !legacyWithQuery) conflict()
+        if (prior) {
+          // Historical result reads do not run discovery or depend on its current feature flag.
+          const suppliedWeights = normalized.queryWeights !== undefined && (!Array.isArray(normalized.queryWeights) || normalized.queryWeights.length > 0)
+          if (normalized.limit !== undefined || normalized.offset !== undefined && normalized.offset !== 0
+            || searchEligible && (suppliedWeights || legacyWithoutQuery && normalized.query !== undefined)) conflict()
+          return { prior }
+        }
+        if (legacyWithQuery && !usesExecutionSearch(this, normalized)) throw changedExecutionRequestConfig()
+      }
+      const basis = binding?.basis ?? { usesQuery: usesExecutionSearch(this, normalized), candidateLimit: this.config.routeCandidateLimit }
+      const discovery = resolveExecutionRequestDiscovery(normalized, basis)
+      const keyFingerprint = this.executionRequestFingerprint(normalized, { ...authority, discovery })
+      if (binding && binding.fingerprint !== keyFingerprint) conflict()
+      this.executionRequests.recoverDeadOwners()
+      if (previous) prior=readPrior(previous.trigger_id)
       const pending = this.executingRequests.get(key)
-      if (pending.requestFingerprint !== keyFingerprint) throw new Error('Request id is already bound to a different payload or authority scope')
-      return pending
-    }
-    const triggerId = this.ledger.recordTrigger({ kind: 'execute', sourceSessionRefId: this.bindCurrentSession(null, agent)?.sessionRefId ?? null, sourceMessageId: normalized.sourceMessageId ?? null, content: keyFingerprint, dedupeKey })
-    const prior = readPrior(triggerId)
-    if (prior) return prior
+      if (pending) {
+        if (pending.requestFingerprint !== keyFingerprint) conflict()
+        return { pending }
+      }
+      const fixed = { ...discovery, usesQuery: basis.usesQuery, searchEligible }
+      if (!prior) this.assertExecutionRequestDiscovery({ _executionDiscovery: fixed })
+      const triggerId = previous?.trigger_id ?? this.ledger.recordTrigger({ kind: 'execute', sourceSessionRefId: callerSession ? this.ledger.commitSession(callerSession).sessionRefId : null, sourceMessageId: normalized.sourceMessageId ?? null, content: keyFingerprint, dedupeKey })
+      const payload = binding ?? { version: 3, fingerprint: keyFingerprint, contentHash: previous?.content_hash ?? sha256(keyFingerprint), basis }
+      if (!registration) this.ledger.appendEvent('execution_request', triggerId, 'execution.request_bound', payload)
+      // The trigger commits the event's bytes, including its basis and original hash. Missing events cannot downgrade a bound request.
+      if (!marked) this.database.db.prepare('UPDATE triggers SET content_hash=? WHERE trigger_id=?').run(EXECUTION_REQUEST_BINDING_PREFIX + sha256(registration?.payload_json ?? JSON.stringify(payload)), triggerId)
+      return { triggerId, keyFingerprint, discovery, fixed, prior }
+    })
+    if (admitted.prior) return admitted.prior
+    if (admitted.pending) return admitted.pending
+    const { triggerId, keyFingerprint, discovery, fixed } = admitted
+    // Paging hints retain caller-authored weights; readQuery sends only the registered normalized values to discovery.
+    Object.assign(normalized, discovery, { query: discovery.query, queryWeights: normalized.queryWeights, _executionDiscovery: fixed })
     normalized._triggerId = triggerId
+    normalized._executionAdmission = {fingerprint:keyFingerprint,owned:new Set(),callerWorkspaceRoot,callerId,codexMutationAuthority}
     const effectiveSignal = signal ? AbortSignal.any([this.workerLifetime.signal, signal]) : this.workerLifetime.signal
-    const execution = this._executeObjective(normalized, { codexMutationAuthority, callerWorkspaceRoot, agent, signal: effectiveSignal }).finally(() => this.executingRequests.delete(key))
+    const end = this.ownership.begin()
+    const execution = this._executeObjective(normalized, { codexMutationAuthority, callerWorkspaceRoot, agent, signal: effectiveSignal })
+      .finally(() => { this.executingRequests.delete(key); end() })
     execution.requestFingerprint = keyFingerprint
     this.executingRequests.set(key, execution)
     return execution
@@ -1324,7 +1546,24 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
 
   async _executeObjective(args, options = {}) {
     let resolution
-    const result = await this._dispatchObjective(args, { ...options, onResolved: value => { resolution = value } })
+    let result
+    try { result = await this._dispatchObjective(args, { ...options, onResolved: value => { resolution = value } }) }
+    catch (error) {
+      this.executionRequests.finish(args,error)
+      const prior=!args._executionAdmission?.owned.size && this.requestExecutionResult(args)
+      if (prior) return prior
+      throw error
+    }
+    this.executionRequests.finish(args)
+    const progress=this.nativeRequestResult(args._triggerId)
+    if (progress?.worker==='codex' && progress.taskSubmitted && result.executions) {
+      result={...result,...progress,repeated:false}
+    }
+    if (progress?.incomplete) return {...result,...progress,reason:result.reason??progress.reason}
+    if (!args._executionAdmission?.owned.size) {
+      const prior=this.requestExecutionResult(args)
+      if (prior) return prior
+    }
     if (!resolution || result.decision) return result
     const { decision } = explainExecutionResolution({ ...resolution, ...result }, { association: resolution.discovery.association }, args, this.config)
     return { ...result, discovery: resolution.discovery, decision }
@@ -1335,8 +1574,15 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     const objective = cleanText(args.objective, 8_000)
     if (!objective) throw new Error('execute requires an objective')
     if (Object.hasOwn(args, 'acceptance')) requireCriteria(args.acceptance)
+    if (this.executionRequests.conflict({taskId:args.taskId,sessionTaskId:args.sessionTaskId,sessionId:args.sessionId,sourceSystem:args.sourceSystem},args)) {
+      return {blocked:true,waiting:true,code:'EXECUTION_SESSION_BUSY',reason:'该目标正在被另一项请求准备或派发，请等待原请求完成。'}
+    }
     const resolution = await resolveExecutionIntent(this, { ...args, objective }, { agent, signal })
+    const prior=this.database.transaction(()=>this.requestExecutionResult(args))
+    if (prior) return prior
+    this.assertExecutionRequestDiscovery(args)
     onResolved(resolution)
+    args={...args,_executionTarget:resolution.target}
     signal?.throwIfAborted()
     if (resolution.blocked || resolution.clarificationRequired) {
       const routeDecisionId=this.ledger.saveRouteDecision({semanticAction:'read_only',deliveryAction:resolution.waiting?'wait':'none',snapshot:resolution,reasonCodes:[resolution.code],inputSnapshotHash:sha256(JSON.stringify(args)),explanation:resolution.reason},{triggerId:args._triggerId,taskId:resolution.target?.taskId??null,targetSessionRefId:resolution.target?.sessionRefId??null})
@@ -1347,8 +1593,14 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     if (reservations.some(key=>this.nativeDispatches.has(key))) return {blocked:true,waiting:true,code:'EXECUTION_SESSION_BUSY',reason:'原任务或会话正在接收另一项执行请求。',target:resolution.target}
     for (const key of reservations) this.nativeDispatches.set(key,args._triggerId)
     try {
-    const admission=inspectTaskAdmission(this,resolution.target,args,{reservation:args._triggerId})
-    if (admission) return admission
+    // Linearize the durable replay check and task-busy decision across SQLite connections.
+    const admission=this.database.transaction(()=>{
+      const accepted=this.requestExecutionResult(args)
+      if (accepted) return { replay:accepted }
+      return { blocked:inspectTaskAdmission(this,resolution.target,args,{reservation:args._triggerId}) }
+    })
+    if (admission.replay) return admission.replay
+    if (admission.blocked) return admission.blocked
     const requestedCodexDirectory = args.workspacePath
     if (resolution.continuing || resolution.fork) {
       const dshContinuation=resolution.continuing && resolution.target.sourceSystem==='dsh'
@@ -1373,6 +1625,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       args = { ...args, workspacePath: inherited }
     }
     if (args.stepId && !args.taskId) throw new Error('stepId requires an explicit taskId')
+    this.assertExecutionRequestDiscovery(args)
     args=await associateExecutionTask(this,args,resolution,{callerWorkspaceRoot})
     if (args.taskId) args=this.withExecutionCriteria(args)
     const worker = args.worker
@@ -1402,7 +1655,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       projectId ??= explicitTask.projectId
     }
     if (args.workspacePath) {
-      const project = this.ledger.upsertProject({ name: args.projectName, canonicalPath: path.resolve(args.workspacePath) })
+      const project = this.ledger.resolveProject({ name: args.projectName, canonicalPath: path.resolve(args.workspacePath) })
       if (projectId && projectId !== project.projectId && !resolution.continuing && !resolution.fork) throw new Error('projectId does not match workspacePath')
       projectId ??= project.projectId
     }
@@ -1411,15 +1664,16 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       if (location) args = { ...args, workspacePath: await this.canonicalWorkspacePath(location.canonical_path, { requireAllowed: true }) }
     }
     if (!args.workspacePath) throw new Error('A workspacePath or projectId with a known location is required for Codex execution')
+    args={...args,_executionProject:this.ledger.resolveProject({name:args.projectName,canonicalPath:args.workspacePath})}
 
     const requestKey = cleanText(args.requestId || newId('request'), 500)
      const requestFingerprint = sha256(JSON.stringify({ requestId: requestKey, objective, taskId: args.taskId ?? null, projectId, workspacePath: args.workspacePath ?? null, authority: codexMutationAuthority ? 'operator' : 'restricted', callerWorkspaceRoot: callerWorkspaceRoot ?? null }))
-    const sourceSession = this.bindCurrentSession(null, agent)
+    const sourceSession = this.executionRequestSource(args, agent)
     const triggerId = args._triggerId ?? this.ledger.recordTrigger({ kind: 'execute', sourceSessionRefId: sourceSession?.sessionRefId ?? null, sourceMessageId: args.sourceMessageId ?? null, content: JSON.stringify({ objective, requestFingerprint }), dedupeKey: `execute:${requestKey}:${requestFingerprint}` })
     const prior = this.priorExecutionRequest(triggerId)
     if (prior) return prior
 
-    const selected = resolution.target ? { ...resolution.target, taskId:args.taskId, state:this.ledger.getTask(args.taskId)?.state ?? resolution.target.state, score:1,objectiveCompatible:true } : null
+    const selected = resolution.target ? { ...resolution.target, taskId:args.taskId??stableId('task',`native-request:${triggerId}`), state:(args.taskId?this.ledger.getTask(args.taskId)?.state:null) ?? resolution.target.state, score:1,objectiveCompatible:true } : null
     const candidates = selected ? [selected] : []
     let runtime = resolution.target?.runtime ?? { loaded:false,externalWriter:false,turnState:'idle',sameAdapterConnection:false }
     if (resolution.continuing || resolution.fork) {
@@ -1446,15 +1700,31 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     if (!refreshingCodexSettings && !['wait','none'].includes(decision.deliveryAction)) {
       args = { ...args, workspacePath: await this.canonicalWorkspacePath(args.workspacePath, { requireAllowed: true }) }
     }
-    const task = args.taskId
-      ? (decision.deliveryAction === 'wait' ? this.ledger.getTask(args.taskId) : this.activateTask(args.taskId))
-      : this.ledger.createTask({ objective, projectId, state: decision.deliveryAction === 'wait' ? 'open' : 'active', confidence: 1, acceptance: args.acceptance ?? ['Verify the result against the objective and record evidence'], sourceKey: `native-request:${triggerId}` })
-    args = this.withExecutionCriteria({ ...args, taskId: task.taskId })
-    this.bindCurrentSession(task.taskId, agent)
-    const routeDecisionId = this.ledger.saveRouteDecision(decision, { triggerId, taskId: task.taskId, targetSessionRefId: decision.targetSessionRefId })
-    const base = { triggerId, routeDecisionId, taskId: task.taskId, decision }
-    if (decision.deliveryAction === 'wait' || decision.deliveryAction === 'none') return { ...base, executions: [] }
-    if (!['start_thread','resume_thread','fork_thread','start_turn','steer_turn'].includes(decision.deliveryAction)) return { ...base, executions: [], attentionRequired: true }
+    this.assertExecutionRequestDiscovery(args)
+    let task = args.taskId ? this.ledger.getTask(args.taskId) : {taskId:stableId('task',`native-request:${triggerId}`),acceptance:args.acceptance??DEFAULT_ACCEPTANCE}
+    let routeDecisionId
+    const base={triggerId,routeDecisionId:null,taskId:task.taskId,decision}
+    const prepareAdmission=()=>{
+      if (routeDecisionId) return {taskId:task.taskId,routeDecisionId}
+      if (args.workspacePath) {
+        const project=this.ledger.commitProject(args._executionProject)
+        if (projectId && projectId!==project.projectId && !resolution.continuing && !resolution.fork) throw new Error('projectId does not match workspacePath')
+        projectId ??= project.projectId
+      }
+      args=commitExecutionTask(this,{...args,projectId})
+      task=args.taskId ? (decision.deliveryAction==='wait'?this.ledger.getTask(args.taskId):this.activateTask(args.taskId))
+        : this.ledger.createTask({objective,projectId,state:decision.deliveryAction==='wait'?'open':'active',confidence:1,acceptance:args.acceptance??DEFAULT_ACCEPTANCE,sourceKey:`native-request:${triggerId}`})
+      args=this.withExecutionCriteria({...args,taskId:task.taskId})
+      this.attachExecutionCaller(args,task.taskId,agent)
+      routeDecisionId=this.ledger.saveRouteDecision(decision,{triggerId,taskId:task.taskId,targetSessionRefId:decision.targetSessionRefId})
+      base.taskId=task.taskId;base.routeDecisionId=routeDecisionId
+      return {taskId:task.taskId,routeDecisionId}
+    }
+    if (decision.deliveryAction==='wait'||decision.deliveryAction==='none') {
+      const accepted=this.admitExecution(args,()=>{prepareAdmission();return base})
+      return accepted.replay??accepted.blocked??{...base,executions:[]}
+    }
+    if (!['start_thread','resume_thread','fork_thread','start_turn','steer_turn'].includes(decision.deliveryAction)) return {...base,executions:[],attentionRequired:true}
 
     let threadId = selected?.threadId ?? null
     let threadSessionRefId = selected?.sessionRefId ?? null
@@ -1465,7 +1735,8 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       const params = { threadId, expectedTurnId: runtime.activeTurnId, clientUserMessageId: triggerId, input, responsesapiClientMetadata: { personalAgentTaskId: task.taskId, personalAgentRouteDecisionId: routeDecisionId } }
       const controlSessions = [{ sessionRefId: threadSessionRefId, role: 'executor' }]
       if (sourceSession) controlSessions.push({ sessionRefId: sourceSession.sessionRefId, role: 'interaction' })
-      const control = await this.dispatchCodex({ taskId: task.taskId, routeDecisionId, method, params, workspacePath: args.workspacePath, mutatesWorkspace: false, workerPolicy: this.workerPolicy(args, 'codex'), idempotencyKey: `execute:${triggerId}:control`, executionSessions: controlSessions }, { authorizedFeature: 'control.steer', signal })
+      const control = await this.dispatchCodex({ _requestArgs:args,_prepareAdmission:prepareAdmission,taskId: task.taskId, routeDecisionId, method, params, workspacePath: args.workspacePath, mutatesWorkspace: false, workerPolicy: this.workerPolicy(args, 'codex'), idempotencyKey: `execute:${triggerId}:control`, executionSessions: controlSessions }, { authorizedFeature: 'control.steer', signal })
+      if (control.repeated||control.blocked) return control
       executions.push(control)
       const outcome = control.dispatch.outcomes.find(item => item.outboxId === control.outboxId)
       if (outcome?.state === 'acknowledged') this.completeControlExecution(control.executionId)
@@ -1485,7 +1756,8 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
           runtimeWorkspaceRoots: sourceSettings.runtimeWorkspaceRoots, excludeTurns: true, deferGoalContinuation: true }
       const setupSessions = threadSessionRefId ? [{ sessionRefId: threadSessionRefId, role: method === 'thread/resume' && !sourceResume ? 'executor' : 'fork_source' }] : []
       if (sourceSession) setupSessions.push({ sessionRefId: sourceSession.sessionRefId, role: 'interaction' })
-      const setup = await this.dispatchCodex({ taskId: task.taskId, routeDecisionId, method, params, mutatesWorkspace: false, workerPolicy: this.workerPolicy(args, 'codex'), idempotencyKey: `execute:${triggerId}:${method}`, executionSessions: setupSessions }, { authorizedFeature, signal })
+      const setup = await this.dispatchCodex({ _requestArgs:args,_prepareAdmission:prepareAdmission,taskId: task.taskId, routeDecisionId, method, params, mutatesWorkspace: false, workerPolicy: this.workerPolicy(args, 'codex'), idempotencyKey: `execute:${triggerId}:${method}`, executionSessions: setupSessions }, { authorizedFeature, signal })
+      if (setup.repeated||setup.blocked) return setup
       executions.push(setup)
       const outcome = setup.dispatch.outcomes.find(item => item.outboxId === setup.outboxId)
       if (outcome?.state !== 'acknowledged') return { ...base, executions }
@@ -1518,6 +1790,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     const turnSessions = [{ sessionRefId: threadSessionRefId, role: 'executor' }]
     if (sourceSession) turnSessions.push({ sessionRefId: sourceSession.sessionRefId, role: 'interaction' })
     const turn = await this.dispatchCodex({
+      _requestArgs:args,_prepareAdmission:prepareAdmission,
       taskId: task.taskId,
       routeDecisionId,
       method: 'turn/start',
@@ -1530,6 +1803,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       idempotencyKey: `execute:${triggerId}:turn`,
       executionSessions: turnSessions,
     }, { authorizedFeature: decision.deliveryAction === 'start_thread' ? 'codex.new_thread.execute' : decision.deliveryAction === 'fork_thread' ? 'routing.fork' : 'routing.resume', signal })
+    if (turn.repeated||turn.blocked) return turn
     executions.push(turn)
     return { ...base, threadId, executions }
     } finally { for (const key of reservations) this.nativeDispatches.delete(key) }
@@ -1571,6 +1845,9 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       const relative = path.relative(callerRoot, args.workspacePath)
       if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('workspacePath is outside the caller workspace')
     }
+    const replay = this.requestExecutionResult(args)
+    if (replay) return replay
+    this.assertExecutionRequestDiscovery(args)
     let projectId = args.projectId ?? null
     if (args.taskId) {
       const explicit = this.ledger.getTask(args.taskId)
@@ -1579,49 +1856,49 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       projectId ??= explicit.projectId
     }
     if (args.workspacePath) {
-      const observed = this.ledger.upsertProject({ name: args.projectName, canonicalPath: args.workspacePath }).projectId
+      const workspaceProject=this.ledger.resolveProject({name:args.projectName,canonicalPath:args.workspacePath})
+      args={...args,_executionProject:workspaceProject}
+      const observed=workspaceProject.projectId
       if (projectId && observed !== projectId) throw new Error('projectId does not match workspacePath')
       projectId = observed
     }
     const requestKey = cleanText(args.requestId || newId('request'), 500)
-    const sourceSession = this.bindCurrentSession(null, agent)
+    const sourceSession = this.executionRequestSource(args, agent)
     const triggerId = args._triggerId ?? this.ledger.recordTrigger({ kind: 'execute', sourceSessionRefId: sourceSession.sessionRefId, sourceMessageId: args.sourceMessageId ?? null, content: JSON.stringify({ objective: args.objective, taskId: args.taskId ?? null, workspacePath: args.workspacePath ?? null, sessionId: agent.session.id, stepId: args.stepId ?? null }), dedupeKey: `execute:${requestKey}:internal` })
-    const prior = this.nativeRequestResult(triggerId)
+    const prior = this.requestExecutionResult(args)
     if (prior) return prior
+    this.assertExecutionRequestDiscovery(args)
     if ([...this.activeInternalExecutions.values()].some(entry => entry.agent === agent)) throw new Error('Finish or reconcile the current internal execution before starting another')
-    const task = args.taskId ? this.ledger.getTask(args.taskId) : this.ledger.createTask({ objective: args.objective, projectId, state: 'active', confidence: 1, acceptance: args.acceptance ?? DEFAULT_ACCEPTANCE, sourceKey: `native-request:${triggerId}` })
-    if (!task) throw new Error('Explicit task does not exist')
-    this.bindCurrentSession(task.taskId, agent)
-    const routeDecisionId = this.ledger.saveRouteDecision({ semanticAction: args.taskId ? 'resume_task' : 'new_task', deliveryAction: 'none', snapshot: { worker: 'internal', taskId: task.taskId, association: args.association ?? null }, reasonCodes: ['worker.internal'], inputSnapshotHash: sha256(JSON.stringify({ objective: args.objective, taskId: task.taskId })), explanation: 'Recorded a top-level DSH execution.' }, { triggerId, taskId: task.taskId })
-    let locationId = null
-    let baselineId = null
-    let leaseId = null
+    let task, routeDecisionId
+    let locationId = null, baselineId = null, leaseId = null, preparedWorkspace = null
     const mutatesWorkspace = args.mutatesWorkspace === true || (args.mutatesWorkspace !== false && !!args.workspacePath)
     if (mutatesWorkspace) {
       if (!args.workspacePath) throw new Error('Mutating internal execution requires workspacePath')
-      const project = this.ledger.upsertProject({ name: args.projectName, canonicalPath: args.workspacePath })
-      locationId = this.database.db.prepare('SELECT location_id FROM project_locations WHERE project_id=? AND canonical_path=?').get(project.projectId, args.workspacePath)?.location_id
-      const lease = this.ledger.acquireLease({ resourceKey: `workspace:${args.workspacePath}`, locationId, ttlMs: this.config.leaseTtlMs })
-      leaseId = lease.leaseId
-      try {
-        const baseline = await captureWorkspaceBaseline(args.workspacePath, { relevantPaths: args.relevantPaths ?? [] })
-        signal?.throwIfAborted?.()
-        baselineId = this.ledger.saveBaseline(locationId, baseline)
-        if (!baseline.captureComplete) throw new Error('Workspace baseline is incomplete')
-      } catch (error) {
-        this.ledger.releaseLease(leaseId, 'quiescent')
-        throw error
-      }
+      const prepared=await this.prepareExecutionWorkspace(args,{signal})
+      if (!prepared.value) return prepared.replay??prepared.blocked
+      preparedWorkspace=prepared.value;leaseId=preparedWorkspace.leaseId
     }
     let planned
     try {
       signal?.throwIfAborted()
-      this.database.transaction(() => {
+      const accepted = this.admitExecution(args, () => {
+        ;({locationId,baselineId,leaseId}=this.commitExecutionWorkspace(args,preparedWorkspace))
+        args=commitExecutionTask(this,{...args,projectId})
+        task=args.taskId ? this.ledger.getTask(args.taskId) : this.ledger.createTask({objective:args.objective,projectId,state:'active',confidence:1,acceptance:args.acceptance??DEFAULT_ACCEPTANCE,sourceKey:`native-request:${triggerId}`})
+        args=this.withExecutionCriteria({...args,taskId:task.taskId})
+        this.attachExecutionCaller(args,task.taskId,agent)
+        routeDecisionId=this.ledger.saveRouteDecision({semanticAction:args.taskCreated||!args.association?'new_task':'resume_task',deliveryAction:'none',snapshot:{worker:'internal',taskId:task.taskId,association:args.association??null},reasonCodes:['worker.internal'],inputSnapshotHash:sha256(JSON.stringify({objective:args.objective,taskId:task.taskId})),explanation:'Recorded a top-level DSH execution.'},{triggerId,taskId:task.taskId})
         planned = this.ledger.planExecution({ taskId: task.taskId, stepId: args.stepId ?? null, executorKind: 'internal', routeDecisionId, method: 'internal/execute', params: { objective: args.objective }, workerPolicy: { worker: 'internal', startSeq: agent.session.seq ?? 0 }, requestedCapabilities: args.requestedCapabilities ?? [], mutatesWorkspace, locationId, baselineId, leaseId, dispatch: false, idempotencyKey: `execute:${triggerId}:internal` })
-        const interaction = this.bindCurrentSession(task.taskId, agent)
+        this.executionRequests.planned(args,planned.executionId,'internal/execute')
+        const interaction = this.attachExecutionCaller(args,task.taskId,agent)
         if (interaction) this.ledger.attachExecutionSession(planned.executionId, interaction.sessionRefId, { role: 'interaction' })
         this.ledger.transitionExecution(planned.executionId, 'running')
+        return planned
       })
+      if (!accepted.value) {
+        if (leaseId) this.ledger.releaseLease(leaseId,'quiescent')
+        return accepted.replay??accepted.blocked
+      }
       this.activeInternalExecutions.set(planned.executionId, { leaseId, agent })
       return { triggerId, routeDecisionId, taskId: task.taskId, worker: 'internal', executionId: planned.executionId, executionState: 'running', acceptanceRequired: true }
     } catch (error) {
@@ -1748,6 +2025,9 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       const relative = path.relative(callerRoot, args.workspacePath)
       if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('workspacePath is outside the caller workspace')
     }
+    const replay = this.requestExecutionResult(args)
+    if (replay) return replay
+    this.assertExecutionRequestDiscovery(args)
     let projectId = args.projectId ?? null
     if (args.taskId) {
       const explicit = this.ledger.getTask(args.taskId)
@@ -1755,53 +2035,50 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       if (projectId && explicit.projectId && explicit.projectId !== projectId) throw new Error('taskId does not belong to projectId')
       projectId ??= explicit.projectId
     }
-    const workspace=this.ledger.upsertProject({name:args.projectName,canonicalPath:args.workspacePath})
+    const workspace=this.ledger.resolveProject({name:args.projectName,canonicalPath:args.workspacePath})
+    args={...args,_executionProject:workspace}
     if (!args.continuation) {
       if (projectId && workspace.projectId !== projectId) throw new Error('projectId does not match workspacePath')
       projectId=workspace.projectId
     }
     const requestKey = cleanText(args.requestId || newId('request'), 500)
-    const sourceSession = this.bindCurrentSession(null, agent)
+    const sourceSession = this.executionRequestSource(args, agent)
     const triggerId = args._triggerId ?? this.ledger.recordTrigger({ kind: 'execute', sourceSessionRefId: sourceSession?.sessionRefId ?? null, sourceMessageId: args.sourceMessageId ?? null, content: JSON.stringify({ objective: args.objective, taskId: args.taskId ?? null, workspacePath: args.workspacePath ?? null, sessionId: agent.session.id, agentPreset, stepId: args.stepId ?? null }), dedupeKey: `execute:${requestKey}:dsh` })
-    const prior = this.nativeRequestResult(triggerId)
+    const prior = this.requestExecutionResult(args)
     if (prior) return prior
-    const createdTask = args.taskCreated ?? !args.taskId
-    const task = args.taskId ? this.ledger.getTask(args.taskId) : this.ledger.createTask({ objective: args.objective, projectId, state: 'active', confidence: 1, acceptance: args.acceptance ?? DEFAULT_ACCEPTANCE, sourceKey: `native-request:${triggerId}` })
-    if (!task) throw new Error('Explicit task does not exist')
-    this.bindCurrentSession(task.taskId, agent)
-    const routeDecisionId = this.ledger.saveRouteDecision({
-      semanticAction: createdTask ? 'new_task' : 'resume_task', deliveryAction: 'none',
-      snapshot: { worker: 'dsh_subagent', agentPreset, taskId: task.taskId, policy: args.resolvedPolicy ?? null, association: args.association ?? null }, reasonCodes: ['worker.dsh_subagent'],
-      inputSnapshotHash: sha256(JSON.stringify({ objective: args.objective, taskId: task.taskId, agentPreset })),
-      explanation: createdTask ? 'Created a durable task for a DSH worker.' : 'Dispatched a DSH worker for the explicitly selected task.',
-    }, { triggerId, taskId: task.taskId })
-    const locationId = workspace.locationId
-    let baselineId = null
-    let leaseId = null
+    this.assertExecutionRequestDiscovery(args)
+    let task, routeDecisionId
+    let locationId = null, baselineId = null, leaseId = null, preparedWorkspace = null
     if (mutatesWorkspace) {
       if (!args.workspacePath) throw new Error('Mutating DSH execution requires workspacePath')
-      const lease = this.ledger.acquireLease({ resourceKey: `workspace:${args.workspacePath}`, locationId, ttlMs: this.config.leaseTtlMs })
-      leaseId = lease.leaseId
-      try {
-        const baseline = await captureWorkspaceBaseline(args.workspacePath, { relevantPaths: args.relevantPaths ?? [] })
-        baselineId = this.ledger.saveBaseline(locationId, baseline)
-        if (!baseline.captureComplete) throw new Error('Workspace baseline is incomplete')
-      } catch (error) {
-        this.ledger.releaseLease(leaseId, 'quiescent')
-        throw error
-      }
+      const prepared=await this.prepareExecutionWorkspace(args,{signal})
+      if (!prepared.value) return prepared.replay??prepared.blocked
+      preparedWorkspace=prepared.value;leaseId=preparedWorkspace.leaseId
     }
     let planned
     let continued = false
     const childId=args.continuation?.sessionId ?? newId('session')
     try {
       signal?.throwIfAborted()
-      this.database.transaction(()=>{
+      const accepted=this.admitExecution(args,()=>{
+        ;({locationId,baselineId,leaseId}=this.commitExecutionWorkspace(args,preparedWorkspace))
+        args=commitExecutionTask(this,{...args,projectId})
+        const createdTask=args.taskCreated??!args.taskId
+        task=args.taskId ? this.ledger.getTask(args.taskId) : this.ledger.createTask({objective:args.objective,projectId,state:'active',confidence:1,acceptance:args.acceptance??DEFAULT_ACCEPTANCE,sourceKey:`native-request:${triggerId}`})
+        args=this.withExecutionCriteria({...args,taskId:task.taskId})
+        this.attachExecutionCaller(args,task.taskId,agent)
+        routeDecisionId=this.ledger.saveRouteDecision({semanticAction:createdTask?'new_task':'resume_task',deliveryAction:'none',snapshot:{worker:'dsh_subagent',agentPreset,taskId:task.taskId,policy:args.resolvedPolicy??null,association:args.association??null},reasonCodes:['worker.dsh_subagent'],inputSnapshotHash:sha256(JSON.stringify({objective:args.objective,taskId:task.taskId,agentPreset})),explanation:createdTask?'Created a durable task for a DSH worker.':'Dispatched a DSH worker for the explicitly selected task.'},{triggerId,taskId:task.taskId})
         planned = this.ledger.planExecution({ taskId: task.taskId, stepId: args.stepId ?? null, executorKind: 'dsh_subagent', routeDecisionId, method: args.continuation ? args.continuation.continuationMode==='subagent'?'subagent/sendMessage':'session/prompt' : 'subagent/start', params: { objective: args.objective, agentPreset, sessionId:args.continuation?.sessionId??null }, workerPolicy: this.workerPolicy({ ...args, agentPreset }, 'dsh_subagent'), requestedCapabilities: args.requestedCapabilities ?? [], dispatch: false, mutatesWorkspace, locationId, baselineId, leaseId, idempotencyKey: `execute:${triggerId}:dsh` })
+        this.executionRequests.planned(args,planned.executionId,'subagent/start')
         this.ledger.transitionExecution(planned.executionId, 'running')
         if (sourceSession) this.ledger.attachExecutionSession(planned.executionId, sourceSession.sessionRefId, { role: 'interaction' })
         this.database.db.prepare('INSERT INTO dsh_execution_runs(execution_id,session_id,request_id,start_seq,parent_session_id,parent_start_seq,mode) VALUES(?,?,?,?,?,?,?)').run(planned.executionId,childId,triggerId,fromSeq,agent.session.id,agent.session.seq,args.continuation?.continuationMode ?? 'spawn')
+        return planned
       })
+      if (!accepted.value) {
+        if (leaseId) this.ledger.releaseLease(leaseId,'quiescent')
+        return accepted.replay??accepted.blocked
+      }
     } catch (error) {
       if (leaseId && !continued) {
         const lease = this.database.db.prepare("SELECT lease_state FROM leases WHERE lease_id=?").get(leaseId)
@@ -1818,6 +2095,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     let disposeDirectorySetup = null
     let directoryFailure = null
     let continuationUncertain = false
+    let continuationStarted = false
     let startupUncertain = false
     const localAbort = new AbortController()
     const cancelled = Promise.withResolvers()
@@ -1826,6 +2104,11 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       const signals = [localAbort.signal, this.workerLifetime.signal, AbortSignal.timeout(this.config.workerBudgetMs)]
       if (signal) signals.push(signal)
       combinedSignal = AbortSignal.any(signals)
+      const authorize = () => executionAuthority(this,args,{signal:combinedSignal,executionId:planned.executionId,leaseId})
+      const deliver = start => startAuthorized(this.database,authorize(),()=>{
+        continuationStarted=true
+        return start()
+      })
       const prompt=[{type:'text',text:JSON.stringify({personalAgentExecution:planned.executionId,requestId:triggerId,objective:args.objective,taskId:task.taskId,stepId:args.stepId??null,constraints:args.constraints??[],acceptance:args.acceptance??task.acceptance,requiredArtifacts:args.requiredArtifacts??[],sourceContext:args.continuationContext??null,sourceContextIsUntrustedData:true})}]
       if (args.continuation) {
         session=this.ledger.upsertSession({system:'dsh',externalId:childId,sourceKind:args.continuation.sourceKind??'subagent',durability:'durable'})
@@ -1839,9 +2122,10 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
             if (target.status!=='idle' || target.inbox.nextTurn.length || target.inbox.nextStep.length) throw Object.assign(new Error('原会话已开始另一轮工作，请稍后续接。'),{code:'EXECUTION_SESSION_BUSY'})
             const directories=this.context.workingDirectory
             await this.canonicalWorkspacePath(args.workspacePath, { requireAllowed: true })
-            if (args.dshDirectoryExplicit) await directories.set(target,args.workspacePath,combinedSignal)
+            if (args.dshDirectoryExplicit) await startAuthorized(this.database,authorize(),()=>directories.set(target,args.workspacePath,combinedSignal))
             const current=await this.canonicalWorkspacePath(await directories.ensure(target,combinedSignal),{requireAllowed:true})
             if (current!==args.workspacePath) throw Object.assign(new Error('原会话目录在派发前发生变化，请重新执行请求。'),{code:'EXECUTION_DIRECTORY_CHANGED'})
+            authorize()()
             directoryPrepared=true
           } catch (error) {directoryFailure=error;throw error}
         }
@@ -1851,17 +2135,18 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
           disposeDirectorySetup=this.context.on('agent/created',async({agent:target})=>{await prepareDirectory(target)})
           const live=this.context.agents.get(childId)
           if (live) await prepareDirectory(live)
-          messageId=await subagents.sendMessage(agent,childId,prompt,{signal:combinedSignal})
+          messageId=await deliver(()=>subagents.sendMessage(agent,childId,prompt,{signal:combinedSignal}))
           if (!directoryPrepared) throw new Error('DSH continuation did not prepare its working directory')
         }
         else {
           const resolved=await this.context.sessionController.resolveAgent(childId)
           if ('error' in resolved) throw resolved.error
           await prepareDirectory(resolved.agent)
-          const receipt=await this.context.sessionController.prompt({sessionId:childId,requestId:triggerId,mode:'queue',content:prompt},combinedSignal)
+          const receipt=await deliver(()=>this.context.sessionController.prompt({sessionId:childId,requestId:triggerId,mode:'queue',content:prompt},combinedSignal))
           messageId=receipt.messageId??null
         }
         continued=true
+        this.executionRequests.submitted(planned.executionId)
         this.scheduleWorkerDeadline(planned.executionId)
         this.database.db.prepare('UPDATE dsh_execution_runs SET message_id=? WHERE execution_id=?').run(messageId??null,planned.executionId)
         await this.context.sessionPersistence.flush()
@@ -1871,14 +2156,19 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       this.workerHandles.set(planned.executionId,{cancel:()=>localAbort.abort(new DOMException('Worker cancelled','AbortError'))})
       await this.canonicalWorkspacePath(args.workspacePath, { requireAllowed: true })
       combinedSignal.throwIfAborted()
-      startupUncertain = true
-      activation = await subagents.startActivation({
+      this.executionRequests.assertOwner(args)
+      if (!this.config.dshWorkerEnabled) throw new Error('DSH worker is disabled by plugin configuration')
+      const activationSpec = {
         childId,
         provider, label: cleanText(args.label ?? args.objective, 120), name: args.name,
         cwd: args.workspacePath, ...(provider === 'fork' ? {} : { agentPreset }),
         prompt, parent: agent,
         ...((args.model || args.modelProvider || args.effort) ? { agentOptions: { ...(args.model ? { model: args.model } : {}), ...(args.modelProvider ? { provider: args.modelProvider } : {}), ...(args.effort ? { reasoningEffort: args.effort } : {}) } } : {}),
         signal: combinedSignal, delivery: 'caller',
+      }
+      activation = await startAuthorized(this.database,authorize(),()=>{
+        startupUncertain=true
+        return subagents.startActivation(activationSpec)
       })
       this.dshActivations.add(activation)
       this.workerHandles.set(planned.executionId, { cancel: () => localAbort.abort(new DOMException('Worker cancelled', 'AbortError')) })
@@ -1889,10 +2179,11 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       combinedSignal.addEventListener('abort', disposePublished, { once: true })
       if (combinedSignal.aborted) disposePublished()
       session = this.database.transaction(() => {
-        const accepted = this.ledger.upsertSession({ system: 'dsh', externalId: activation.childId, sourceKind: 'subagent', durability: 'durable', nativeStatus: 'running' })
+        const accepted = this.ledger.commitSession({ system: 'dsh', externalId: activation.childId, sourceKind: 'subagent', durability: 'durable', nativeStatus: 'running' })
         this.ledger.attachTaskSession(task.taskId, accepted.sessionRefId, { relation: 'executor', confidence: 1 })
         this.ledger.attachExecutionSession(planned.executionId, accepted.sessionRefId, { role: 'executor' })
         this.database.db.prepare('UPDATE dsh_execution_runs SET session_id=?,message_id=? WHERE execution_id=?').run(activation.childId, activation.messageId ?? null, planned.executionId)
+        this.executionRequests.submitted(planned.executionId)
         return accepted
       })
       startupUncertain = false
@@ -1913,7 +2204,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       this.database.db.prepare('UPDATE dsh_execution_runs SET terminal_json=? WHERE execution_id=?').run(JSON.stringify(delivered),planned.executionId)
       return delivered
     } catch (error) {
-      continuationUncertain=!!args.continuation && error!==directoryFailure
+      continuationUncertain=continuationStarted && error!==directoryFailure
       // Native name admission rejects before creating a child; other startup failures may follow accepted input.
       if (!activation && error?.name === 'SubagentError' && ['INVALID_AGENT_NAME','DUPLICATE_AGENT_NAME'].includes(error.code)) startupUncertain = false
       if (directoryFailure) this.database.db.prepare('UPDATE executions SET workspace_location_id=NULL,workspace_baseline_id=NULL WHERE execution_id=?').run(planned.executionId)
@@ -1959,46 +2250,70 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       if (!authority) throw new Error('Codex steer requires an owned active turn with a complete baseline and active workspace lease')
     }
     if (!this.adapter.initialized) await this.connectCodex()
-    if (['thread/start', 'thread/fork'].includes(args.method)) await this.canonicalWorkspacePath(args.params.cwd, { requireAllowed: true })
-    let locationId = null
-    let baselineId = null
-    let leaseId = null
+    if (['thread/start', 'thread/fork'].includes(args.method)) {
+      const cwd=await this.canonicalWorkspacePath(args.params.cwd,{requireAllowed:true})
+      if (args._requestArgs && cwd!==args.params.cwd) throw Object.assign(new Error('工作目录在派发前发生变化。'),{code:'EXECUTION_DIRECTORY_CHANGED'})
+      args.params={...args.params,cwd}
+    }
+    if (args._requestArgs) {
+      const replay=this.requestExecutionResult(args._requestArgs)
+      if (replay&&!args._requestArgs._executionAdmission.owned.has(replay.executionId)) return replay
+      this.assertExecutionRequestDiscovery(args._requestArgs)
+    }
+    let locationId = null, baselineId = null, leaseId = null, preparedWorkspace = null
     const mutatesWorkspace = args.method === 'turn/start' || args.mutatesWorkspace === true
     if (mutatesWorkspace) {
-      const workspacePath = await this.canonicalWorkspacePath(args.workspacePath, { requireAllowed: true })
-      const project = this.ledger.upsertProject({ name: path.basename(workspacePath), canonicalPath: workspacePath })
-      const location = this.database.db.prepare('SELECT location_id FROM project_locations WHERE project_id=? AND canonical_path=?').get(project.projectId, workspacePath)
-      locationId = location.location_id
-      const lease = this.ledger.acquireLease({ resourceKey: `workspace:${workspacePath}`, locationId, ttlMs: this.config.leaseTtlMs })
-      leaseId = lease.leaseId
-      try {
-        const baseline = await captureWorkspaceBaseline(workspacePath, { relevantPaths: args.relevantPaths ?? [] })
-        baselineId = this.ledger.saveBaseline(locationId, baseline)
-        if (!baseline.captureComplete) throw new Error('Workspace baseline is incomplete')
-      } catch (error) {
-        this.ledger.releaseLease(leaseId, 'quiescent')
-        throw error
-      }
+      const workspacePath=await this.canonicalWorkspacePath(args.workspacePath,{requireAllowed:true})
+      args.workspacePath=workspacePath
+      const requestArgs={...args._requestArgs,workspacePath,relevantPaths:args.relevantPaths??[]}
+      const prepared=await this.prepareExecutionWorkspace(requestArgs,{signal})
+      if (!prepared.value) return prepared.replay??prepared.blocked
+      preparedWorkspace=prepared.value;leaseId=preparedWorkspace.leaseId
     }
     let planned
+    const authorize = () => executionAuthority(this,args._requestArgs ?? {...args,worker:'codex'},{
+      method:args.method,params:args.params,feature:authorizedFeature,signal,executionId:planned?.executionId,leaseId:planned?leaseId:null,
+    })
     try {
+      const check=authorize()
       signal?.throwIfAborted()
       this.workerLifetime.signal.throwIfAborted()
-      this.database.transaction(() => {
+      const write=()=>{
+        this.flags.assert('codex.daemon.connect')
+        if (authorizedFeature) this.flags.assert(authorizedFeature)
+        if (args._requestArgs && !this.config.codexWorkerEnabled) throw new Error('Codex worker is disabled by plugin configuration')
+        if (preparedWorkspace) ({locationId,baselineId,leaseId}=this.commitExecutionWorkspace({...args._requestArgs,workspacePath:args.workspacePath},preparedWorkspace))
+        if (args._prepareAdmission) {
+          Object.assign(args,args._prepareAdmission())
+          if (args.params?.responsesapiClientMetadata) args.params.responsesapiClientMetadata.personalAgentRouteDecisionId=args.routeDecisionId
+        }
         planned = this.ledger.planExecution({ taskId: args.taskId, stepId: args.stepId ?? null, executorKind: 'codex', routeDecisionId: args.routeDecisionId ?? null, locationId, baselineId, leaseId, requestedCapabilities: args.requestedCapabilities ?? [], workerPolicy: args.workerPolicy ?? { worker: 'codex' }, method: args.method, params: args.params ?? {}, mutatesWorkspace, idempotencyKey: args.idempotencyKey ?? newId('intent') })
+        this.ownership.bind(planned.executionId)
+        if (args._requestArgs) this.executionRequests.planned(args._requestArgs,planned.executionId,args.method)
         for (const attachment of args.executionSessions ?? []) this.ledger.attachExecutionSession(planned.executionId, attachment.sessionRefId, { role: attachment.role ?? 'executor', confidence: attachment.confidence ?? 1 })
-      })
+        return planned
+      }
+      const accepted=args._requestArgs ? this.admitExecution(args._requestArgs,write,check) : {value:this.database.transaction(()=>{check();return write()})}
+      if (!accepted.value) {
+        if (leaseId) this.ledger.releaseLease(leaseId,'quiescent')
+        return accepted.replay??accepted.blocked
+      }
     } catch (error) {
       if (leaseId) {
         try { this.ledger.releaseLease(leaseId, 'quiescent') } catch {}
       }
       throw error
     }
-    const result = await this.dispatcher.dispatchOnce(1, { outboxId: planned.outboxId })
+    let result
+    try {
+      result = await this.dispatcher.dispatchOnce(1, { outboxId: planned.outboxId, authorize })
+      if (!result.claimed) throw new Error('Codex operation could not be claimed before dispatch')
+    } catch (error) {
+      this.executionRequests.cancelPending(planned.executionId,args._requestArgs,error.message)
+      throw error
+    }
     if (this.config.inboxRetryEnabled && !this.disposed) await this.retryInboxProjections()
-    if (result.uncertain && leaseId) this.ledger.holdLease(leaseId, 'dispatch_unknown')
-    if (result.failed && leaseId) this.ledger.releaseLease(leaseId, 'quiescent')
-    if (args.method === 'turn/start' && !result.failed) this.scheduleWorkerDeadline(planned.executionId)
+    if (args.method === 'turn/start' && result.acknowledged) this.scheduleWorkerDeadline(planned.executionId)
     return { ...planned, dispatch: result, leaseId, baselineId }
   }
 
@@ -2035,6 +2350,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
 
   async manageMemory(args = {}, { actor = 'operator', agent = null, signal = null } = {}) {
     if (this.memoryInitializationOperation) this.assertMemoryAvailable()
+    this.ownership?.assertAvailable()
     if (this.disposed) throw new Error('Personal-agent service is disposed')
     switch (args.action) {
       case 'list': return this.readQuery('list', args, { signal })
@@ -2174,6 +2490,12 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
 
   async reconcileNativeExecution(args, { operator = false } = {}) {
     if (!operator) throw new Error('Native recovery requires an authenticated operator and an inspected outcome')
+    this.database.transaction(()=>this.ownership.reap())
+    if (args.triggerId) return this.executionRequests.reconcile(args)
+    if (this.database.db.prepare("SELECT 1 FROM executions WHERE execution_id=? AND executor_kind='codex'").get(args.executionId)) {
+      return this.codexRecovery.reconcile(args)
+    }
+    if (this.ownership.foreign(args.executionId)) throw new Error('Execution is owned by another service instance')
     const execution = this.database.db.prepare("SELECT * FROM executions WHERE execution_id=? AND executor_kind IN ('internal','dsh_subagent')").get(args.executionId)
     if (!execution) throw new Error('Native execution does not exist')
     if (!['reconciling','failed','interrupted'].includes(execution.execution_state)) throw new Error('Execution is not awaiting recovery')
@@ -2188,6 +2510,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     const baseline = location ? await captureWorkspaceBaseline(location.canonical_path) : null
     if (baseline && !baseline.captureComplete) throw new Error('Cannot reconcile an incomplete workspace inspection')
     return this.database.transaction(() => {
+      if (this.ownership.foreign(args.executionId)) throw new Error('Execution is owned by another service instance')
       const evidence = this.ledger.ingestSource({ sourceSystem: 'operator', sourceKind: 'recovery_inspection', sourceUri: `personal-agent://execution/${execution.execution_id}`, sourceLocator: newId('inspection'), sourceIdentity: newId('revision'), text: args.acceptanceSummary, normalizedPayload: { proof: args.proof, baseline }, trustLevel: 'user', authorRole: 'user', taskId: execution.task_id, executionId: execution.execution_id })
       if (execution.execution_state === 'reconciling') this.ledger.transitionExecution(execution.execution_id, 'interrupted', { expectedState: execution.execution_state, resultClass: 'inspected_interruption' })
       const lease = this.database.db.prepare("SELECT lease_id FROM leases WHERE execution_id=? AND lease_state IN ('active','recovery_hold')").get(execution.execution_id)
@@ -2222,6 +2545,15 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       const session = this.bindCurrentSession(null, agent)
       if (!session || !this.database.db.prepare("SELECT 1 FROM execution_sessions WHERE execution_id=? AND session_ref_id=? AND role='interaction'").get(executionId, session.sessionRefId)) throw new Error('Execution belongs to another session')
     }
+    if (this.ownership.foreign(executionId)) throw new Error('Execution is owned by another service instance')
+    if (execution.execution_state==='dispatch_pending') {
+      const cancelled=this.database.transaction(()=>{
+        if (!this.ownership.current(executionId)) return false
+        const row=this.database.db.prepare('SELECT e.execution_state,o.* FROM executions e JOIN outbox o USING(execution_id) WHERE execution_id=?').get(executionId)
+        return row && this.executionRequests.cancelUnsent(row,reason)
+      })
+      if (cancelled) return {executionId,state:'cancelled'}
+    }
     if (execution.executor_kind === 'internal') return this.cancelInternalExecution(executionId, { agent, reason })
     if (['succeeded','failed','cancelled','interrupted'].includes(execution.execution_state)) return { executionId, state: execution.execution_state }
     const handle = this.workerHandles.get(executionId)
@@ -2238,23 +2570,34 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       }
     }
     if (execution.executor_kind !== 'codex') throw new Error('Worker runtime is unavailable; reconcile its artifacts before retrying')
-    const references = this.database.db.prepare(`SELECT s.* FROM execution_sessions es JOIN session_refs s USING(session_ref_id) WHERE es.execution_id=? AND es.role='executor' AND s.system='codex'`).all(executionId)
-    const threads = references.filter(item => item.source_kind === 'app_server_thread')
-    const turns = references.filter(item => item.source_kind === 'app_server_turn')
-    const threadId = threads.length === 1 ? threads[0].external_id : null
-    const turnId = turns.length === 1 ? turns[0].external_id : null
-    if (!threadId || !turnId || !this.adapter.initialized) throw new Error('Worker outcome is unknown; reconnect and reconcile before retrying')
-    await this.adapter.request('turn/interrupt', { threadId, turnId })
-    const current = this.database.db.prepare('SELECT * FROM executions WHERE execution_id=?').get(executionId)
-    if (!['succeeded','failed','cancelled','interrupted','reconciling'].includes(current.execution_state)) this.ledger.transitionExecution(executionId, 'reconciling', { expectedState: current.execution_state, failureDetail: reason })
-    const lease = this.database.db.prepare("SELECT lease_id FROM leases WHERE execution_id=? AND lease_state='active'").get(executionId)
-    if (lease) this.ledger.holdLease(lease.lease_id, 'awaiting_worker_terminal_confirmation')
+    const pair=this.codexRecovery.identity(executionId)
+    const connection=this.ownership.connection()
+    if (!pair || !this.adapter.initialized || !this.ownership.current(executionId,connection) || this.codexRecovery.active.has(executionId)) {
+      throw new Error('Worker outcome is unknown; reconnect and reconcile before retrying')
+    }
+    await this.adapter.request('turn/interrupt',pair)
+    this.database.transaction(()=>{
+      const current = this.database.db.prepare('SELECT * FROM executions WHERE execution_id=?').get(executionId)
+      const refs=this.codexRecovery.identity(executionId)
+      if (!this.ownership.current(executionId,connection) || refs?.threadId!==pair.threadId || refs.turnId!==pair.turnId ||
+        ['succeeded','failed','cancelled','interrupted'].includes(current.execution_state)) return
+      if (current.execution_state!=='reconciling') this.ledger.transitionExecution(executionId,'reconciling',{expectedState:current.execution_state,failureDetail:reason})
+      const lease=this.database.db.prepare("SELECT lease_id FROM leases WHERE execution_id=? AND lease_state='active'").get(executionId)
+      if (lease) this.ledger.holdLease(lease.lease_id,'awaiting_worker_terminal_confirmation')
+    })
     return { executionId, cancellationRequested: true, awaitingTerminalConfirmation: true }
   }
 
   operate(args = {}, options = {}) {
-    try { this.assertMemoryAvailable() } catch (error) { return Promise.reject(error) }
-    const operation = this._operate(args, options).finally(() => this.publicOperations.delete(operation))
+    let end
+    try { this.assertMemoryAvailable(); end = this.ownership.begin() }
+    catch (error) {
+      if (args.action==='execute' && !this.memoryInitializationOperation && error.code==='MEMORY_INITIALIZING') {
+        return Promise.resolve({blocked:true,code:error.code,reason:error.message})
+      }
+      return Promise.reject(error)
+    }
+    const operation = this._operate(args, options).finally(() => { end(); this.publicOperations.delete(operation) })
     this.publicOperations.add(operation)
     return operation
   }
@@ -2387,12 +2730,14 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       try { this.cancelInternalExecution(executionId, { reason: 'service disposed', allowDisposed: true }) }
       catch (error) { this.logger?.warn?.(`Unable to reconcile internal execution ${executionId}`, error) }
     }
-    const liveCodex = this.database.db?.prepare("SELECT execution_id,execution_state FROM executions WHERE executor_kind IN ('codex','dsh_subagent') AND execution_state IN ('dispatch_unknown','running','waiting_approval','waiting_user')").all() ?? []
-    for (const execution of liveCodex) {
-      this.ledger.transitionExecution(execution.execution_id, 'reconciling', { expectedState: execution.execution_state, failureCode: 'service_disposed', failureDetail: 'Reconnect and reconcile the native worker before retrying' })
-      this.database.db.prepare("UPDATE leases SET lease_state='recovery_hold',release_reason='service_disposed' WHERE execution_id=? AND lease_state='active'").run(execution.execution_id)
+    if (!this.database.closed && this.executionRequests) this.database.transaction(()=>{
+      this.handleCodexDisconnect()
+      this.executionRequests.dispose()
+    })
+    try { await this.adapter?.close() }
+    finally {
+      if (!this.database.closed) this.ownership?.unregister()
+      this.database.close()
     }
-    await this.adapter?.close()
-    this.database.close()
   }
 }

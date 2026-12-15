@@ -610,3 +610,46 @@ CREATE TABLE IF NOT EXISTS dsh_execution_runs (
   parent_start_seq INTEGER,
   mode TEXT NOT NULL
 ) STRICT;
+
+-- Request ownership covers preparation and every native dispatch stage, independently of control Executions.
+CREATE TABLE IF NOT EXISTS execution_requests (
+  trigger_id TEXT PRIMARY KEY REFERENCES triggers(trigger_id),
+  owner_instance_id TEXT,
+  owner_token TEXT,
+  owner_pid INTEGER,
+  owner_host TEXT,
+  request_state TEXT NOT NULL CHECK(request_state IN ('preparing','dispatching','submitted','retryable','interrupted','reconciling','closed')),
+  worker TEXT NOT NULL,
+  task_id TEXT REFERENCES tasks(task_id),
+  operation_execution_id TEXT REFERENCES executions(execution_id),
+  operation_accepted INTEGER NOT NULL DEFAULT 0 CHECK(operation_accepted IN (0,1)),
+  lease_id TEXT REFERENCES leases(lease_id),
+  failure_code TEXT,
+  updated_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS execution_request_claims (
+  resource_key TEXT NOT NULL,
+  trigger_id TEXT NOT NULL REFERENCES execution_requests(trigger_id),
+  PRIMARY KEY(resource_key,trigger_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS execution_request_claims_trigger ON execution_request_claims(trigger_id);
+
+-- Live service registrations survive a memory reset. Only a drained instance or confirmed process death retires one.
+CREATE TABLE IF NOT EXISTS service_instances (
+  instance_id TEXT PRIMARY KEY,
+  owner_host TEXT NOT NULL,
+  owner_pid INTEGER NOT NULL,
+  active_operations INTEGER NOT NULL DEFAULT 0 CHECK(active_operations>=0),
+  resetting INTEGER NOT NULL DEFAULT 0 CHECK(resetting IN (0,1)),
+  adapter_instance_id TEXT,
+  connection_epoch INTEGER
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS memory_reset_owner ON service_instances(resetting) WHERE resetting=1;
+
+CREATE TABLE IF NOT EXISTS codex_execution_connections (
+  execution_id TEXT PRIMARY KEY REFERENCES executions(execution_id) ON DELETE CASCADE,
+  instance_id TEXT NOT NULL REFERENCES service_instances(instance_id) ON DELETE CASCADE,
+  adapter_instance_id TEXT NOT NULL,
+  connection_epoch INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS codex_connection_owner ON codex_execution_connections(instance_id,adapter_instance_id,connection_epoch);

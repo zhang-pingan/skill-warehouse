@@ -1,3 +1,5 @@
+import { startAuthorized } from './execution-authority.js'
+
 /** Validate native identities before an accepted reply can select the next execution target. */
 function receiptFor(item,result) {
   const returned=result?.thread?.id ?? result?.threadId
@@ -11,6 +13,7 @@ function receiptFor(item,result) {
   if (item.method==='thread/fork' && returned===expected) invalid('Codex fork returned the source thread instead of a new thread')
   if (item.method==='thread/fork' && Object.hasOwn(result?.thread ?? {},'forkedFromId') && result.thread.forkedFromId!==expected) invalid('Codex fork returned a different source thread')
   const turnId=item.method==='turn/start' ? result?.turn?.id : null
+  if (turnId && result?.turnId!==undefined && turnId!==result.turnId) invalid('Codex returned conflicting turn identities')
   if (item.method==='turn/start' && !id(turnId)) invalid('Codex turn reply has no usable turn identity')
   return {threadId:returned ?? expected,turnId}
 }
@@ -22,40 +25,65 @@ export class OutboxDispatcher {
     this.logger = logger
   }
 
-  async dispatchOnce(limit = 10, { outboxId = null } = {}) {
+  async dispatchOnce(limit = 10, { outboxId = null, authorize = null } = {}) {
     if (!this.adapter.initialized) return { claimed: 0, acknowledged: 0, uncertain: 0, failed: 0, outcomes: [] }
-    const items = outboxId ? this.ledger.claimOutboxById(outboxId) : this.ledger.claimOutbox(limit)
+    const check = authorize?.()
+    const items = this.ledger.database.transaction(()=>{
+      check?.()
+      return outboxId ? this.ledger.claimOutboxById(outboxId,!!authorize) : this.ledger.claimOutbox(limit)
+    })
     const summary = { claimed: items.length, acknowledged: 0, uncertain: 0, failed: 0, outcomes: [] }
     for (const item of items) {
+      const service=this.ledger.executionRequests?.service
+      const adapter=this.adapter
+      const dispatch=service && item.method==='turn/start'
+        ? {executionId:item.execution_id,outboxId:item.outbox_id,inboxIds:new Set()} : null
       let received=false,result=null
       try {
-        result = await this.adapter.request(item.method, item.params)
+        const start=()=>adapter.request(item.method,item.params,{dispatch})
+        result = await (authorize ? startAuthorized(this.ledger.database,authorize(),start) : start())
         received=true
         const {threadId,turnId}=receiptFor(item,result)
+        const thread=threadId ? this.ledger.resolveSession({system:'codex',externalId:threadId,sourceKind:['thread/start','thread/fork','thread/resume'].includes(item.method)?'app_server_thread':null,cwd:result?.cwd??result?.thread?.cwd??item.params?.cwd??null,durability:'durable'}) : null
+        const turn=turnId ? this.ledger.resolveSession({system:'codex',externalId:turnId,sourceKind:'app_server_turn',cwd:result?.cwd??result?.thread?.cwd??item.params?.cwd??null,durability:'durable'}) : null
         this.ledger.database.transaction(()=>{
+          if (turnId && service) {
+            if (!service.ownership.current(item.execution_id)) throw new Error('Codex connection changed during dispatch')
+            const recovery=service.codexRecovery
+            if (recovery.refs(item.execution_id).some(r=>r.source_kind==='app_server_turn' && r.external_id!==turnId)
+              || recovery.turnOwners(turnId).some(e=>e.execution_id!==item.execution_id)) throw new Error('Conflicting Codex turn identity')
+          }
           this.ledger.resolveOutbox(item.outbox_id, 'acknowledged', { result })
           if (threadId) {
-            const session = this.ledger.upsertSession({ system: 'codex', externalId: threadId, sourceKind: ['thread/start','thread/fork','thread/resume'].includes(item.method) ? 'app_server_thread' : null, cwd: result?.cwd ?? result?.thread?.cwd ?? item.params?.cwd ?? null, durability: 'durable' })
+            const session = this.ledger.commitSession(thread)
+            this.ledger.executionRequests?.bindSession(item.execution_id,session)
             this.ledger.attachExecutionSession(item.execution_id, session.sessionRefId, { role: 'executor' })
           }
           if (turnId) {
-            const turn = this.ledger.upsertSession({ system: 'codex', externalId: turnId, sourceKind: 'app_server_turn', cwd: result?.cwd ?? result?.thread?.cwd ?? item.params?.cwd ?? null, durability: 'durable' })
-            this.ledger.attachExecutionSession(item.execution_id, turn.sessionRefId, { role: 'executor' })
+            const session = this.ledger.commitSession(turn)
+            this.ledger.attachExecutionSession(item.execution_id, session.sessionRefId, { role: 'executor' })
           }
         })
         summary.acknowledged += 1
         summary.outcomes.push({ outboxId: item.outbox_id, executionId: item.execution_id, state: 'acknowledged', result })
       } catch (error) {
-        const uncertain=received || error.deliveryUnknown
+        const uncertain=received || error.deliveryUnknown ||
+          item.method==='turn/start' && service?.codexRecovery.refs(item.execution_id).some(r=>r.source_kind==='app_server_turn')
         this.ledger.database.transaction(()=>{
           this.ledger.resolveOutbox(item.outbox_id,uncertain?'uncertain':'failed',{result,error:error.message})
           const execution=this.ledger.db.prepare('SELECT execution_state FROM executions WHERE execution_id=?').get(item.execution_id)
+          const lease=this.ledger.db.prepare("SELECT * FROM leases WHERE execution_id=? AND lease_state IN ('active','recovery_hold')").get(item.execution_id)
+          if (lease && uncertain && lease.lease_state==='active') this.ledger.holdLease(lease.lease_id,'dispatch_unknown')
+          if (lease && !uncertain && execution.execution_state==='failed') this.ledger.releaseLease(lease.lease_id,'quiescent')
           if (uncertain && ['running','waiting_approval','waiting_user'].includes(execution.execution_state)) this.ledger.transitionExecution(item.execution_id,'reconciling',{expectedState:execution.execution_state})
         })
         const state=uncertain?'uncertain':'failed'
         summary[state] += 1
         summary.outcomes.push({ outboxId: item.outbox_id, executionId: item.execution_id, state, error: error.message })
+      } finally {
+        if (dispatch) adapter.endTurnDispatch?.(dispatch)
       }
+      if (dispatch?.inboxIds.size) service.projectDispatchInbox(dispatch)
     }
     return summary
   }

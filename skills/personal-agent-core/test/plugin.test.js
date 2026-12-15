@@ -110,7 +110,7 @@ test('operator HTTP route requires an independent bearer token', async () => {
   const originalInitialize = PersonalAgentService.prototype.initialize
   const originalDispose = PersonalAgentService.prototype.dispose
   const originalOperate = PersonalAgentService.prototype.operate
-  PersonalAgentService.prototype.initialize = async function () { this.database.config = {...this.database.config,databasePath:':memory:'}; this.database.open(); return {ok:true} }
+  PersonalAgentService.prototype.initialize = async function () { this.database.config = {...this.database.config,databasePath:':memory:'}; return originalInitialize.call(this) }
   PersonalAgentService.prototype.dispose = async function () { await this.wechat?.close(); this.database.close() }
   PersonalAgentService.prototype.operate = async (_args, authority) => ({ actor: authority.actor })
   const ctx = {
@@ -199,7 +199,7 @@ test('dashboard HTTP routes create and read top-level assistant tasks', async ()
     assistantSessionTarget: PersonalAgentService.prototype.assistantSessionTarget,
     isAssistantSession: PersonalAgentService.prototype.isAssistantSession,
   }
-  PersonalAgentService.prototype.initialize = async function () { this.database.config = {...this.database.config,databasePath:':memory:'}; this.database.open(); return {ok:true} }
+  PersonalAgentService.prototype.initialize = async function () { this.database.config = {...this.database.config,databasePath:':memory:'}; return originals.initialize.call(this) }
   PersonalAgentService.prototype.dispose = async function () { await this.wechat?.close(); this.database.close() }
   PersonalAgentService.prototype.dashboard = () => ({ tasks: { active: [], completed: [] }, codex: { connected: false } })
   PersonalAgentService.prototype.createAssistantTask = args => ({ id: 'task-created', title: args.objective, state: 'active', sessionId: args.sessionId })

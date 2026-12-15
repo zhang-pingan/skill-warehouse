@@ -1001,6 +1001,7 @@ export class MemorySystem {
     if (this.service.memoryInitializationOperation) return Promise.resolve({ skipped: true, reason: 'memory-initializing' })
     if (this.service.codexHistoryPurging) return Promise.resolve({ skipped: true, reason: 'codex-history-purging' })
     if (this.running) return this.running
+    const end = this.service.ownership?.begin()
     this.running = (async () => {
       const started=Date.now()
       let result
@@ -1013,7 +1014,7 @@ export class MemorySystem {
         if(!pending || !historyPending || result.failed || Date.now()-started>=this.service.config.memoryExtractionBudgetMs)break
       }
       return {...result,processed,running:false}
-    })().finally(() => { this.running = null })
+    })().finally(() => { end?.(); this.running = null })
     return this.running
   }
 

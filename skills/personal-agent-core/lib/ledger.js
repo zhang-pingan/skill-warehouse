@@ -89,28 +89,39 @@ export class Ledger {
     this.instanceId = instanceId
   }
 
-  upsertProject({ name, canonicalPath, gitCommonDir = null, worktreeId = null }) {
+  /** Resolve project identity and location without writing; admission uses this for directory/project preflight. */
+  resolveProject({ name, canonicalPath, gitCommonDir = null, worktreeId = null }) {
     if (!path.isAbsolute(canonicalPath)) throw new Error('Project path must be absolute')
     try { canonicalPath = realpathSync(canonicalPath) } catch (error) {
       if (error.code !== 'ENOENT') throw error
       canonicalPath = path.resolve(canonicalPath)
     }
-    const at = nowIso(this.clock)
     const identity = projectIdentity(canonicalPath, gitCommonDir)
     const existingLocation = this.db.prepare('SELECT project_id FROM project_locations WHERE canonical_path=?').get(canonicalPath)
     const alias = this.db.prepare('SELECT project_id FROM project_aliases WHERE identity_kind=? AND identity_value=?').get(identity.kind, identity.value)
     if (existingLocation && alias && existingLocation.project_id !== alias.project_id) throw new Error('Project location and repository identity disagree; explicit reconciliation is required')
     const projectId = existingLocation?.project_id ?? alias?.project_id ?? stableId('project', identity.kind, identity.value)
     const locationId = stableId('location', canonicalPath)
+    return {projectId,locationId,canonicalPath,identity,gitCommonDir,worktreeId,name}
+  }
+
+  upsertProject(input) { return this.commitProject(this.resolveProject(input)) }
+
+  /** Commit an already resolved directory identity using database checks only. */
+  commitProject({projectId,locationId,canonicalPath,identity,gitCommonDir,worktreeId,name}) {
+    const at=nowIso(this.clock)
     this.database.transaction(() => {
+      const location=this.db.prepare('SELECT project_id FROM project_locations WHERE canonical_path=?').get(canonicalPath)
+      const alias=this.db.prepare('SELECT project_id FROM project_aliases WHERE identity_kind=? AND identity_value=?').get(identity.kind,identity.value)
+      if ((location && location.project_id!==projectId) || (alias && alias.project_id!==projectId)) throw Object.assign(new Error('工作区的项目关联在准备期间发生变化，请重新核对目标。'),{code:'EXECUTION_TARGET_CHANGED'})
       this.db.prepare(`INSERT INTO projects(project_id,name,identity_kind,identity_value,created_at,updated_at)
-        VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at`)
-        .run(projectId, cleanText(name || path.basename(canonicalPath), 240), identity.kind, identity.value, at, at)
+        VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET name=CASE WHEN ? THEN excluded.name ELSE projects.name END,updated_at=excluded.updated_at`)
+        .run(projectId, cleanText(name || path.basename(canonicalPath), 240), identity.kind, identity.value, at, at, !!name ? 1 : 0)
       this.db.prepare(`INSERT INTO project_locations(location_id,project_id,canonical_path,git_common_dir,worktree_id,observed_at)
         VALUES(?,?,?,?,?,?) ON CONFLICT(canonical_path) DO UPDATE SET project_id=excluded.project_id,git_common_dir=excluded.git_common_dir,worktree_id=excluded.worktree_id,observed_at=excluded.observed_at`)
         .run(locationId, projectId, canonicalPath, gitCommonDir, worktreeId, at)
+      this.db.prepare('INSERT OR IGNORE INTO project_aliases(identity_kind,identity_value,project_id) VALUES(?,?,?)').run(identity.kind, identity.value, projectId)
     })
-    this.db.prepare('INSERT OR IGNORE INTO project_aliases(identity_kind,identity_value,project_id) VALUES(?,?,?)').run(identity.kind, identity.value, projectId)
     return { projectId, locationId }
   }
 
@@ -184,13 +195,22 @@ export class Ledger {
     })
   }
 
-  upsertSession({ system, externalId, rootExternalId = null, sourceKind = null, cwd = null, workspaceRoots = [], durability = 'unknown', nativeStatus = null, observedAt = null, firstSeenAt = null, lastSeenAt = null }) {
+  /** Normalize filesystem-owned session metadata before opening a write transaction. */
+  resolveSession(input) {
+    let {cwd}=input
     if (cwd && path.isAbsolute(cwd)) {
       try { cwd = realpathSync(cwd) } catch (error) {
         if (error.code !== 'ENOENT') throw error
         cwd = path.resolve(cwd)
       }
     }
+    return {...input,cwd}
+  }
+
+  upsertSession(input) { return this.commitSession(this.resolveSession(input)) }
+
+  /** Save a prepared session observation without filesystem work. */
+  commitSession({ system, externalId, rootExternalId = null, sourceKind = null, cwd = null, workspaceRoots = [], durability = 'unknown', nativeStatus = null, observedAt = null, firstSeenAt = null, lastSeenAt = null }) {
     const at = observedAt ?? nowIso(this.clock)
     const sessionRefId = stableId('session', system, externalId)
     this.db.prepare(`INSERT INTO session_refs(session_ref_id,system,external_id,root_external_id,source_kind,cwd,workspace_roots_json,durability,native_status,observed_at,first_seen_at,last_seen_at)
@@ -567,6 +587,7 @@ export class Ledger {
         .run(nextState, startedAt === undefined && nextState === 'running' ? at : startedAt ?? null, finishedAt === undefined && terminal ? at : finishedAt ?? null, resultClass, failureCode, failureDetail, executionId, current.execution_state)
       if (!result.changes) throw new Error('Execution changed concurrently')
       this.appendEvent('execution', executionId, `execution.${nextState}`, { resultClass, failureCode })
+      this.executionRequests?.settled(executionId,nextState)
       return this.db.prepare('SELECT * FROM executions WHERE execution_id=?').get(executionId)
     })
   }
@@ -574,17 +595,21 @@ export class Ledger {
   claimOutbox(limit = 10) {
     const at = nowIso(this.clock)
     return this.database.transaction(() => {
-      const rows = this.db.prepare(`SELECT * FROM outbox WHERE outbox_state='pending' AND available_at<=? ORDER BY available_at LIMIT ?`).all(at, limit)
+      const rows = this.db.prepare(`SELECT o.* FROM outbox o LEFT JOIN executions e USING(execution_id) LEFT JOIN route_decisions r USING(route_decision_id)
+        LEFT JOIN execution_requests q USING(trigger_id) WHERE o.outbox_state='pending' AND o.available_at<=?
+        AND q.trigger_id IS NULL AND NOT EXISTS (SELECT 1 FROM codex_execution_connections c WHERE c.execution_id=e.execution_id) ORDER BY o.available_at LIMIT ?`).all(at,limit)
       const update = this.db.prepare(`UPDATE outbox SET outbox_state='sending',attempt_count=attempt_count+1,sent_at=? WHERE outbox_id=? AND outbox_state='pending'`)
       return rows.filter(row => update.run(at, row.outbox_id).changes).map(row => ({ ...row, params: parseJson(row.params_json, {}) }))
     })
   }
 
-  claimOutboxById(outboxId) {
+  claimOutboxById(outboxId,authorized=false) {
     const at = nowIso(this.clock)
     return this.database.transaction(() => {
       const row = this.db.prepare(`SELECT * FROM outbox WHERE outbox_id=? AND outbox_state='pending' AND available_at<=?`).get(outboxId, at)
       if (!row) return []
+      const owner=this.db.prepare(`SELECT q.owner_instance_id,q.owner_token FROM execution_requests q JOIN route_decisions r USING(trigger_id) JOIN executions e USING(route_decision_id) WHERE e.execution_id=?`).get(row.execution_id)
+      if (owner && (!authorized || owner.owner_instance_id!==this.instanceId || !owner.owner_token)) return []
       const changed = this.db.prepare(`UPDATE outbox SET outbox_state='sending',attempt_count=attempt_count+1,sent_at=? WHERE outbox_id=? AND outbox_state='pending'`).run(at, outboxId)
       return changed.changes ? [{ ...row, params: parseJson(row.params_json, {}) }] : []
     })
@@ -597,6 +622,7 @@ export class Ledger {
       .run(state, at, result === null ? null : json(result), error, outboxId)
     if (!changed.changes) throw new Error('Outbox item is not sending')
     const execution = this.db.prepare('SELECT e.execution_id,e.execution_state FROM executions e JOIN outbox o ON o.execution_id=e.execution_id WHERE o.outbox_id=?').get(outboxId)
+    if (state === 'acknowledged') this.executionRequests?.submitted(execution.execution_id)
     if (state === 'uncertain' && execution?.execution_state === 'dispatch_pending') this.transitionExecution(execution.execution_id, 'dispatch_unknown')
     if (state === 'acknowledged' && execution?.execution_state === 'dispatch_pending') this.transitionExecution(execution.execution_id, 'running')
     if (state === 'failed' && execution?.execution_state === 'dispatch_pending') this.transitionExecution(execution.execution_id, 'failed', { failureCode: 'dispatch_failed', failureDetail: error })

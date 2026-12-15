@@ -48,7 +48,7 @@ export class ExecutionResults {
     if (!runs.length && this.runCursor) {this.runCursor=0;runs=page.all(0,service.config.inboxBatchSize)}
     if (runs.length) this.runCursor=runs.at(-1).recovery_row
     for (const run of runs) {
-      if (service.workerHandles.has(run.execution_id)) continue
+      if (service.workerHandles.has(run.execution_id) || service.ownership?.foreign(run.execution_id)) continue
       const live=service.context.agents.get(run.session_id)
       if (live && (run.mode!=='session' || live.status==='running')) continue
       service.workerLifetime.signal.throwIfAborted()

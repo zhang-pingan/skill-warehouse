@@ -10,12 +10,12 @@ export class AnalysisRuns {
    * @param context - Harness services that own native Agents and subagents.
    * @param options - Clock and service cancellation signal.
    */
-  constructor(db, context, { clock = Date.now, signal } = {}) {
+  constructor(db, context, { clock = Date.now, signal, recover = true } = {}) {
     this.db = db
     this.context = context
     this.clock = clock
     this.signal = signal
-    db.prepare("UPDATE analysis_runs SET state='interrupted',finished_at=?,error=? WHERE state='running'")
+    if (recover) db.prepare("UPDATE analysis_runs SET state='interrupted',finished_at=?,error=? WHERE state='running'")
       .run(this.at(), 'Host stopped before the analysis settled')
   }
 

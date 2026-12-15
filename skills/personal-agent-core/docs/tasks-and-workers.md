@@ -40,7 +40,50 @@ worker turn 成功只结束一次 Execution。Task 每个当前验收条件都�
 
 新建管理 Task 且新建 worker 时，项目归属从经过校验的本次工作目录取得，历史目标保留为来源参考，不把旧项目强加给新目录。显式传入的项目与目录冲突时，在创建 Task 前拒绝。继续或分叉原会话仍保留原项目归属。
 
-同一 Task 首次分配 worker 和原会话续接都占用任务派发入口。目标在查询后发生变化时重新查询；已有运行中或结果未知的执行时不新建替代 worker。请求去重按调用者会话与权限范围隔离，同一范围重复请求返回原执行，不同范围使用相同 `requestId` 不共享执行。 按文本查找的执行请求会先校验检索词。补齐缺失或无效的检索词后可复用原请求 ID。请求登记后，使用同一 ID 重试时须提交相同的检索词。
+同一 Task 首次分配 worker 和原会话续接都占用任务派发入口。目标在查询后发生变化时重新查询；已有运行中或结果未知的执行时不新建替代 worker。
+
+候选发现与异步目录、preset、原生会话预检只准备任务关联方案，不创建关联后续 Task，也不改写来源绑定或任务会话关系。最终受理使用短 `BEGIN IMMEDIATE` 事务重新核对请求登记、当前配置、任务状态、来源绑定和执行占用，再原子提交任务、来源与交互会话关联、路由决定及首个 Execution；Codex Outbox 与 Execution 同事务写入。项目与会话目录的文件系统规范化在事务前完成；事务内只做数据库核验和写入，不采集快照、不等待查询或原生适配器。配置或目标在预检期间变化时，拒绝受理且不遗留本次关联子任务。
+
+同一已验证请求从另一个服务实例进入时，在返回任务或原会话忙碌结果前会重新读取其持久化请求绑定和 Execution。若实际任务 Execution 已存在，返回该操作的真实状态及持久化结果；尚在准备或线程控制阶段时返回同一 trigger 的在途状态，不创建第二条执行或覆盖路由记录。该检查与最终受理都基于 SQLite 账本，因此独立连接也受事务串行保护；使用不同 `requestId` 竞争同一目标时仍返回正常的忙碌阻断。
+
+### 执行请求幂等
+
+执行请求按调用者会话和 operator/restricted 权限范围隔离，指纹还包含调用者工作区范围。同一范围内，相同 `requestId` 和有效参数在同一服务内复用原过程，跨实例准备期间返回稳定的请求进度；已有实际任务 Execution 时返回原记录及持久化结果，不再创建 Task、Execution、Outbox 或 worker。参数冲突沿用请求内容冲突错误，不覆盖原 trigger 或改变任务状态。不同请求 ID 仍须通过目标匹配、任务占用、原生会话与租约检查；不同调用者或权限范围不共享执行结果。
+
+指纹保留目标、项目、来源、执行意图、worker、模型、目录、验收及写入设置，并覆盖候选发现使用的 `queryWeights`、`limit` 和 `offset`。实际文本检索时，`query` 去除首尾空白；权重复用 `resolveQueryWeights` 的完整词规范化和校验，未指定词权重为 1，按查询词顺序比较，输入数组排列顺序不影响幂等性。省略权重与空数组等价。显式任务或会话 ID 定位，以及未启用文本检索的请求，不比较未使用的 `query` 和 `queryWeights`；分页仍影响候选发现，继续比较。
+
+`limit` 必须为大于零的安全整数，`offset` 必须为非负安全整数，均不接受字符串、`null` 或非有限值。省略 `offset` 等于 0；省略 `limit`、显式配置默认值及超过配置上限后截断为同一值的请求等价。首次登记在现有事件表追加 `execution.request_bound`，保存完整指纹、文本检索是否参与及当时的 `routeCandidateLimit`；内存比较、持久化比较和重启后重试均沿用这份规范化依据。文本检索词、有效权重和分页参数在登记前校验，无效参数修正后可复用原请求 ID。
+
+首次受理前的请求重试时，查询线程实际使用登记依据计算出的 query、完整权重、limit 和 offset，不再使用未经截断的原始页大小；补查提示仍保留调用者提供的权重写法。当前功能开关和配置上限继续生效：上限增大不扩大原查询页；上限减小但仍容纳原有效页大小时可重试；低于原有效页大小或文本检索参与方式改变时，返回 `EXECUTION_REQUEST_CONFIG_CHANGED`，提示使用新的 `requestId`。查询提交前、异步发现结束后及任务受理前会复查。首次 Execution 与 Outbox 原子受理后，目标选择已经完成，后续不再因候选上限或 `history.read` 变化中断线程准备及任务发送；当前 worker 开关、原生操作权限、调用者工作区和目录白名单仍继续校验。重试只回读持久请求进度或实际任务记录，不重新发现目标或重复派发。
+
+历史指纹分为缺少 `query`、包含 `query` 但缺少权重和分页两代，版本识别不依赖当前 `history.read`。已有 Execution 时仅提供兼容回读：未显式定位 ID 的请求须省略权重或传空数组、省略 `limit`，且 `offset` 为省略或 0；缺少 `query` 的一代还须省略 `query`，包含它的一代须保持相同的去空白检索词。显式传入默认页大小也不能据此证明历史配置一致，仍按冲突拒绝。关闭历史检索不会关闭同一调用者及权限、工作区范围内的执行账本结果读取，也不能放宽旧指纹缺失参数的限制。兼容回读不触发新检索或派发；Execution 即使失败、待对账或没有持久化结果，也保留原状态，缺少结果返回 `result: null`。
+
+旧 trigger 若尚无任何关联 Execution，验证旧指纹已记录字段及本次查询参数后，可首次完整绑定并继续执行，不认定未记录参数曾经相同。包含 query 的旧请求在历史文本检索关闭时不能首次绑定或派发。第一次绑定在 `BEGIN IMMEDIATE` 事务内重新读取 trigger、核验已有登记、追加唯一的 `execution.request_bound`，并将 trigger 的 `content_hash` 更新为 `execution-request:v3:` 加登记 JSON 字节的 SHA-256。登记中的 `contentHash` 保留原哈希供审计；标记同时核验完整指纹、配置依据和原哈希。新请求使用同一机制。指纹升级保留历史 Execution、任务状态及 trigger 的身份和来源字段；请求阶段与占用使用 schema 5 的独立表，兼容规则见下文。
+
+已标记请求的登记缺失、损坏、重复或与标记不一致时，返回 `EXECUTION_REQUEST_BINDING_INVALID`，不自动重新绑定、回读或派发。标记与登记原子提交，失败同时回滚；相同请求的并发重试共享已受理过程，不同参数不能分别首次绑定成功。已有完整登记但尚无标记时，匹配核验后补充标记；如果旧实现从未留下独立标记且登记事件早已丢失，账本自身无法还原那次升级历史，需要备份或外部审计核验。
+
+### 请求阶段、占用和资源
+
+`execution_requests` 按 trigger 保存派发所有者、随机所有权令牌、本机进程身份、当前阶段、实际操作 Execution 和准备租约；`execution_request_claims` 保存 Task、原生 Session 和历史来源的占用。取得目标执行权及申请工作区租约前，在同一短事务核对并登记这些占用。已完成父 Task、关联子 Task、`sessionTaskId`、来源键和原生会话指向同一受保护目标；新增原生 Thread 的占用与已验证回复同事务登记。不同请求不得在控制 Execution 结束后抢先发送目标文本。合法 correction 仅可通过已受理的活动 Codex turn，仍须满足当前连接、baseline 和写租约的 steer 授权条件。
+
+| `requestState` | 含义 |
+| --- | --- |
+| `preparing` | 已取得请求及目标所有权，正在准备目录或工作区快照，尚未正式受理 Execution |
+| `dispatching` | 正在执行线程控制，或已分配实际任务 Execution 但尚未确认输入受理 |
+| `submitted` | 已确认实际任务输入受理，读取对应 Execution 状态和持久化结果 |
+| `retryable` | 未创建任何 Execution 的准备已安全结束，可在配置和参数仍有效时重试 |
+| `interrupted` / `reconciling` | 任务派发未完成或外部结果未知，须核验后恢复处理 |
+| `closed` | 未确认受理的派发已失败、取消或经 operator 关闭。继续工作使用新请求 ID |
+
+跨实例在途回读立即返回稳定的 `triggerId`、`pending: true`、`incomplete: true` 和阶段，实际操作尚不存在时 `executionId`、`executionState`、`result` 均为 `null`。使用相同作用域、参数和 `requestId` 再次 execute 可读取后续状态，不等待另一个实例的异步屏障。线程创建、恢复和分叉只列在 `controlExecutions` 中；其 `control_acknowledged` 不表示目标已执行。实际操作是 Codex `turn/start`、本身就是纠正目标的 `turn/steer`，或 Internal/DSH Execution。`taskSubmitted` 对 Codex 表示实际任务输入已由有效 RPC 回执或精确原生 Turn 确认受理。DSH 在原生受理后另行记录输入接受事实。任务成功仍不代替验收。
+
+Codex 顺序保持 `thread/start → turn/start`、`thread/resume → turn/start`、`thread/resume → thread/fork → turn/start`，已就绪目标可直接开始 turn，纠正目标使用 steer。阶段间不释放目标占用。实际任务 Execution 的终态释放请求占用；结果未知时继续保护。工作区写租约负责路径及嵌套目录互斥，与目标占用分开。每个阶段在写入与派发前核对请求令牌，其他实例不能领取仍由原实例拥有的 Outbox。正常卸载先取消并排空本实例工作；另一实例的启动或卸载不会改写存活所有者的执行状态。
+
+首次受理前核对 `history.read`、登记的检索参数与候选上限。已选定目标并受理后不再依据检索设置中断后续步骤。快照完成后、Outbox 领取及交给适配器前重新核对请求令牌、当前持久设置、执行开关、调用者范围、实际目录及适用的写租约。Internal 保持当前会话的目录约束，DSH 和 Codex 另受 `allowedWorkspaceRoots` 限制。DSH 新建检查所选 preset，续接沿用原会话及其目录规则。Codex 按新建、续接、分叉或纠正操作核对相应 feature，恢复返回的有效目录须通过核验才能用于后续派发。权限撤销会停止尚未开始的操作，保留已完成的控制记录。
+
+工作区快照采集前，写租约以 canonical path 申请并关联请求，暂不关联项目位置或 Execution。此时项目身份仅只读解析，baseline 暂存在内存。最终事务核验持久项目身份，将项目、位置、别名、Task、来源和会话关联、完整 baseline、租约归属及 Execution 一起提交；事务失败全部回滚。未提供 `projectName` 时保留既有有效项目名称。其他实例在准备期间合法更新的项目名称不被补偿覆盖；项目身份或位置关联冲突则停止受理。快照失败、取消或首次受理前的配置拒绝会释放本次准备租约，不保留业务元数据或无执行的 baseline。已释放租约与 `execution.workspace_preparing` 事件保留为请求资源审计记录，按现有账本初始化流程清理，不自动删除其他请求的数据。
+
+启动或后续执行请求可以在确认同主机原所有者进程已不存在时撤销其所有权；不会仅凭时间或租约到期接管。没有 Execution 的准备可释放未绑定租约并恢复为 `retryable`。已有外部控制操作时保留记录及目标保护，明确标记中断或待对账；未知发送不重发。原所有者退出后，确认未领取的 Outbox 和对应 Execution 一起取消，释放该执行的写租约，实际任务回读保留 Execution ID 并返回 `closed` 和 `taskSubmitted: false`。只有控制 Execution 的历史请求同样返回未完成状态，schema 升级补充其恢复占用，不改写历史 Execution 或任务状态。控制成功后中断的请求采用人工核验后关闭策略，不自动续派；操作方法见[安全与恢复](security-and-recovery.md#未知执行)。
 
 ## 原会话续接
 
@@ -81,13 +124,27 @@ DSH 启动受理后才发布 worker 的执行者关联。原生明确拒绝无�
 
 ## 结果、恢复与写入
 
+Codex 实际任务回读用 `dispatchState` 显示 Outbox 状态，`rpcResultRecorded` 表示保留了原始 RPC 结果，`rpcAcknowledged` 表示收到并核验了有效回复。`receiptOrigin` 为 `rpc`、`native` 或 `null`。收到缺少身份的回复可保留结果，但不能凭该回复确认受理。`needsReconciliation` 单独表示是否仍需对账。非终态的 `protection` 给出连接归属实例、写租约状态和目标占用数。
+
+`thread/read` 确认原 Turn 为 `inProgress` 时，先记录运行事实，再请求 `thread/resume`。若未能确认重新订阅，执行保留 `reconciling`、`needsReconciliation: true` 和写入保护。回读中的 `protection.lastRunningObservation` 给出最近一次有效运行观测，`protection.subscriptionState` 为 `unconfirmed`。该观测说明原生任务曾处于运行中，当前是否仍在运行需重新核实。重新订阅确认相同 Turn 后按实际状态继续跟踪或结算。
+
+| 情况 | `submissionState` 与 `taskSubmitted` | 后续处理 |
+| --- | --- | --- |
+| 等待派发或正在发送 | `pending`，false | 保留占用，原请求只回读进度 |
+| 确认未发送或明确拒绝 | `not_submitted`，false | 关闭本次派发，释放本次资源 |
+| 发送结果未知 | `unknown`，false | 保留占用和写入保护，等待对账，不自动重发 |
+| 有效回执或原生 Turn 已确认 | `submitted`，true | 运行时保留保护，终止时按实际状态保存结果、释放资源 |
+| 已人工核验并中断跟踪 | 沿用原来的 `unknown` 或 `submitted` | 回读 `recovery` 中的证明和证据 ID，重做使用新请求 ID |
+
+精确确认的 `inProgress` 保留原执行和占用。`completed`、`failed`、`interrupted` 分别对应 `succeeded`、`failed`、`interrupted`，均证明实际提交。确认受理后不再显示未完成派发，仍需按执行结果独立验收。
+
 工具结果支持对象、对象列表和 `null`。`list_steps` 没有步骤时返回空列表；`get_task`、`memory_get` 未找到记录时返回 `null`，主会话可据此继续查询。
 
 DSH 与 Codex 的终止状态、结果和验收独立记录。DSH 输出范围绑定 Execution、请求 ID 和原生序号；Codex 绑定 Thread/turn。工具返回的续接决定使用完整 JSON 值，缺少的历史执行元数据显式为 `null`，不会在派发成功后被宿主拒收。Codex 终止通知包含绑定本次 Execution 的 `evidenceId`，并登记待验收项；重放相同通知不会覆盖已有验收结论。`get_task.verification` 返回 `criteria` 的 ID/正文及当前执行的 `evidenceIds`，已有终止结果也可从这里取得证据，无需等待历史提炼。验收使用这些证据 ID，不能使用 `history-message-*` 消息 ID，也不能以工作已完成代替逐项核实。主会话工具同步返回、原生子会话通知与持久通知队列协调去重。多个子会话的最新通知回执分别保留，检查点恢复后仍可识别。恢复检查按有界批次轮转，前面的长期运行任务不阻塞后面的已完成结果。主会话忙碌时通知进入原生输入队列；未交付结果在重启、执行事件或后台维护时核对，空闲且无待办时不恢复主会话。
 
 通知提交结果未知时先核对原生日志和待处理输入；不能确认则留下待处理提示，停止自动重发，但不阻塞其他结果通知。通知已指向旧主会话而绑定发生变化时，不自动投递到新会话。清空主会话先等待正在交付的结果落盘，再归档旧会话；尚未提交的通知在清理期间暂停。工作结果保留在账本，验收仍待主会话核实。
 
-受管 DSH、Codex 和 internal 写入共享 canonical workspace path 写租约，包括嵌套路径。可能修改文件的执行先保存 baseline，并通过 heartbeat 维护 lease。Execution 与原生请求记录在事务中准备；新 DSH worker 的执行者关联在原生受理后原子发布。派发前写入失败会撤销本次执行准备并释放租约，受理后的记账失败则保留对账状态。取消会阻止后续派发阶段，例如创建 Codex Thread 期间取消后保留已确认的 Thread，但不再启动 turn。取消是停止请求，不代表工作已静止；未知结果保留 `recovery_hold`。认证 operator 核对原生状态和工作区后才能解除保护。
+受管 DSH、Codex 和 internal 写入共享 canonical workspace path 写租约，包括嵌套路径。可能修改文件的执行先保存 baseline，并通过 heartbeat 维护 lease。任务关联、Execution 与其 Outbox 在最终受理事务中一起准备；新 DSH worker 的执行者关联在原生受理后原子发布。派发前写入失败会撤销本次执行准备并释放租约，受理后的记账失败则保留对账状态。取消会阻止后续派发阶段，例如创建 Codex Thread 期间取消后保留已确认的 Thread，但不再启动 turn。取消是停止请求，不代表工作已静止；未知结果保留 `recovery_hold`。认证 operator 核对原生状态和工作区后才能解除保护。
 
 Codex 回复中的 Thread 身份必须与请求相符，分叉必须返回新身份并通过来源检查，`turn/start` 必须返回 turn ID。收到回复后本地提交失败或回复身份无法确认时保留返回内容并标记未知，不作为明确拒绝重发。恢复只查询 Execution 的 executor Thread 和已记录的精确 turn；交互会话、分叉来源或最新的其他 turn 都不能代替缺失回执。无法确认的执行继续保留对账状态。取消操作同样要求唯一的 Codex executor Thread 和 turn；身份缺失或多义时不发送中断。连接丢失使运行中的执行进入对账并保留工作区保护；重连发现原 turn 仍在执行时，先重新订阅，再核对恢复响应中的同一个 turn，防止漏掉终止事件。
 

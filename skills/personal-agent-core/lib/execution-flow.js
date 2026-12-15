@@ -1,5 +1,5 @@
 /** Shared discovery and native preflight for execution and read-only route previews. */
-import { nowIso } from './ids.js'
+import { nowIso, stableId } from './ids.js'
 import path from 'node:path'
 import { resolveWorkerPolicy } from './worker-policy.js'
 import { discoverExecutionTargets, exactContinuationName } from './execution-discovery.js'
@@ -68,6 +68,7 @@ async function resolveIntent(service, args, { agent, signal, preview }, recordDi
     const confirmed = name && await service.readQuery('verify-exact-continuation', {
       name, projectId:args.projectId, sourceSystem:args.sourceSystem,
       target:{ taskId:target.taskId, sessionTaskId:target.sessionTaskId, sessionRefId:target.sessionRefId, contextVersion:target.contextVersion },
+      _executionDiscovery: args._executionDiscovery,
     }, { signal })
     if (!confirmed) return blocked('EXECUTION_DISCOVERY_INCOMPLETE','当前页未覆盖完整候选范围，请核对候选与来源原文，指定 taskId 或 sessionTaskId 后执行。',null,{coverage:discovery.coverage})
     discovery.coverage.exactNameVerified = true
@@ -110,6 +111,7 @@ async function resolveIntent(service, args, { agent, signal, preview }, recordDi
 
 /** Reserve task admission even before its first native session exists; unresolved dispatch never permits replacement. */
 export function inspectTaskAdmission(service,target,args,{reservation=null}={}) {
+  if (service.executionRequests?.conflict(target,args,{reservation:reservation??args._triggerId})) return blocked('EXECUTION_SESSION_BUSY','该目标正在被另一项请求准备或派发，请等待原请求完成。',target,{waiting:true})
   if (!target?.taskId) return null
   const owner=service.nativeDispatches.get(`task:${target.taskId}`)
   if (owner && owner!==reservation) return blocked('EXECUTION_SESSION_BUSY','该任务正在接收另一项执行请求，请等待后重试。',target,{waiting:true})
@@ -132,6 +134,7 @@ export function inspectTaskAdmission(service,target,args,{reservation=null}={}) 
 /** Verify native identity and ownership; imported source classifications never grant mutation authority. */
 export async function inspectNativeTarget(service,target,{agent,signal,kind,fork=false,reservation=null}={}) {
   const db = service.database.db
+  if (service.executionRequests?.conflict(target,{kind,forceFork:fork},{reservation})) return blocked('EXECUTION_SESSION_BUSY','原会话正在被另一项请求准备或派发。',target,{waiting:true})
   const running = db.prepare(`SELECT e.execution_id,e.execution_state FROM executions e JOIN execution_sessions x USING(execution_id)
     WHERE x.session_ref_id=? AND x.role='executor' AND e.execution_state IN (${activeStates.map(()=>'?').join(',')}) LIMIT 1`).get(target.sessionRefId??null,...activeStates)
   if ((service.nativeDispatches?.has(`${target.sourceSystem}:${target.sessionId}`) && service.nativeDispatches.get(`${target.sourceSystem}:${target.sessionId}`)!==reservation)) return blocked('EXECUTION_SESSION_BUSY','原会话正在接收另一项执行请求，请等待后重试。',target,{waiting:true})
@@ -192,21 +195,22 @@ export async function inspectNativeTarget(service,target,{agent,signal,kind,fork
   return {cwd,agentPreset,continuationMode:'session',startSeq}
 }
 
-/** Adopt the selected historical work only for a current execution request, preserving the original source. */
+/** Prepare task association without writing Tasks, source bindings or session links. */
 export async function associateExecutionTask(service,args,resolution,{callerWorkspaceRoot=null}={}) {
   let target=resolution.target
   if (!target) return args
+  const upsertSource=!!target.sessionId && (!target.sessionRefId || target.sourceSystem==='codex')
   if (target.sessionId && (!target.sessionRefId || target.sourceSystem==='codex')) {
-    const source=service.ledger.upsertSession({system:target.sourceSystem,externalId:target.sessionId,cwd:target.cwd,sourceKind:target.sourceSystem==='codex'?'app_server_thread':target.sourceKind??'session',durability:'durable'})
-    target={...target,sessionRefId:source.sessionRefId,sourceKey:target.sourceKey??`session:${source.sessionRefId}`}
+    target={...target,sessionRefId:stableId('session',target.sourceSystem,target.sessionId)}
+    target.sourceKey??=`session:${target.sessionRefId}`
     resolution.target=target
   }
+  const sourceSession=upsertSource ? service.ledger.resolveSession({system:target.sourceSystem,externalId:target.sessionId,cwd:target.cwd,
+    sourceKind:target.sourceSystem==='codex'?'app_server_thread':target.sourceKind??'session',durability:'durable'}) : null
   let task=target.taskId ? service.ledger.getTask(target.taskId) : null
   const sourceKey=target.sourceKey
-  if (sourceKey) {
-    const linked=service.database.db.prepare('SELECT task_id FROM task_sources WHERE source_key=?').get(sourceKey)
-    if (linked) task=service.ledger.getTask(linked.task_id)
-  }
+  const linked=sourceKey ? service.database.db.prepare('SELECT task_id FROM task_sources WHERE source_key=?').get(sourceKey) : null
+  if (linked) task=service.ledger.getTask(linked.task_id)
   const taskCreated=!task || task.state==='completed' || args.newTask===true
   const independentTask=taskCreated && !resolution.continuing && !resolution.fork
   if (independentTask && args.workspacePath) {
@@ -218,24 +222,31 @@ export async function associateExecutionTask(service,args,resolution,{callerWork
     }
     args={...args,workspacePath}
   }
-  return service.database.transaction(()=>{
-    let projectId=target.projectId ?? null
-    if (independentTask) {
-      projectId=args.projectId ?? null
-      if (args.workspacePath) {
-        const workspace=service.ledger.upsertProject({name:args.projectName,canonicalPath:args.workspacePath})
-        if (projectId && projectId!==workspace.projectId) throw new Error('projectId does not match workspacePath')
-        projectId=workspace.projectId
-      }
-    }
-    if (taskCreated) task=service.ledger.createTask({objective:args.objective,
-      parentTaskId:task?.taskId ?? null,projectId,state:'open',acceptance:args.acceptance ?? ['Verify the result against the objective and record evidence'],
-      sourceKey:`native-request:${args._triggerId}`})
-    if (target.sessionRefId) service.ledger.attachTaskSession(task.taskId,target.sessionRefId,{relation:resolution.replaces && taskCreated?'fork_source':'executor',confidence:1})
-    if (sourceKey) service.database.db.prepare(`INSERT INTO task_sources VALUES(?,?,?,?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET
-      task_id=excluded.task_id,context_version=excluded.context_version,messages_json=excluded.messages_json,updated_at=excluded.updated_at`)
-      .run(sourceKey,task.taskId,target.sessionRefId,target.sessionTaskId??null,target.contextVersion??null,JSON.stringify(target.messages??[]),nowIso())
-    return {...args,taskCreated,taskId:task.taskId,projectId:task.projectId,association:target,continuation:resolution.continuing?target:null,
-      continuationContext:{objective:target.objective,sessionTaskId:target.sessionTaskId??null,summary:target.summary??null,messages:target.messages??[]}}
-  })
+  let projectId=independentTask ? args.projectId??null : task?.projectId??target.projectId??null
+  if (independentTask && args.workspacePath) {
+    const workspace=service.ledger.resolveProject({name:args.projectName,canonicalPath:args.workspacePath})
+    if (projectId && projectId!==workspace.projectId) throw new Error('projectId does not match workspacePath')
+    projectId=workspace.projectId
+  }
+  return {...args,taskCreated,taskId:taskCreated ? undefined : task.taskId,
+    projectId,
+    association:target,continuation:resolution.continuing?target:null,
+    continuationContext:{objective:target.objective,sessionTaskId:target.sessionTaskId??null,summary:target.summary??null,messages:target.messages??[]},
+    _taskAssociation:{target,taskId:task?.taskId??null,taskState:task?.state??null,linkedTaskId:linked?.task_id??null,sourceSession,replaces:resolution.replaces}}
+}
+
+/** Commit prepared association inside final execution admission; its caller rechecks occupancy and configuration in the same transaction. */
+export function commitExecutionTask(service,args) {
+  const plan=args._taskAssociation
+  if (!plan) return args
+  const target=plan.target
+  if (plan.sourceSession) service.ledger.commitSession(plan.sourceSession)
+  const projectId=args.projectId??null
+  const task=args.taskCreated ? service.ledger.createTask({objective:args.objective,parentTaskId:plan.taskId,projectId,state:'open',
+    acceptance:args.acceptance??['Verify the result against the objective and record evidence'],sourceKey:`native-request:${args._triggerId}`}) : service.ledger.getTask(args.taskId)
+  if (target.sessionRefId) service.ledger.attachTaskSession(task.taskId,target.sessionRefId,{relation:plan.replaces&&args.taskCreated?'fork_source':'executor',confidence:1})
+  if (target.sourceKey) service.database.db.prepare(`INSERT INTO task_sources VALUES(?,?,?,?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET
+    task_id=excluded.task_id,context_version=excluded.context_version,messages_json=excluded.messages_json,updated_at=excluded.updated_at`)
+    .run(target.sourceKey,task.taskId,target.sessionRefId,target.sessionTaskId??null,target.contextVersion??null,JSON.stringify(target.messages??[]),nowIso())
+  return {...args,taskId:task.taskId,projectId:task.projectId,_taskAssociation:undefined}
 }
