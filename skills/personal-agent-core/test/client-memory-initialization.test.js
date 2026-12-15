@@ -23,7 +23,7 @@ function fixture(t, listResponse = () => ({ records: [{ type: 'entity', id: 'old
   let listCalls = 0
   const requestMemory = async (method, params, body, signal) => { listCalls++; return listResponse(params, signal, method, body) }
   const start = client.indexOf('    function localDateTime('), end = client.indexOf('\n    function MemoryOverlay(', start)
-  const MemoryBrowser = runInNewContext(client.slice(client.indexOf('    function memoryGraphData('),client.indexOf('    function MemoryGraph('))+client.slice(start, end) + ';MemoryBrowser', { React, h, Button: 'button', Glyph: 'glyph', window, document, Date: date, AbortController, requestMemoryInitialization, requestMemory, MemoryGraph: 'MemoryGraph' })
+  const MemoryBrowser = runInNewContext(client.slice(client.indexOf('    function memoryGraphData('),client.indexOf('    function MemoryGraph('))+client.slice(start, end) + ';MemoryBrowser', { React, h, Button: 'button', Glyph: 'glyph', window, document, Date: date, AbortController, requestMemoryInitialization, requestMemory, MemoryGraph: 'MemoryGraph', IconTrashOutlineRegular:'trash', IconPlusOutlineRegular:'plus' })
   const render = () => { cursor = 0; tree = MemoryBrowser({ t: key => key, escapeSelectionRef }); while (effects.length) { const { key, callback } = effects.shift(); cleanups[key]?.(); cleanups[key] = callback() } return tree }
   const nodes = () => { const values = []; const walk = node => { if (Array.isArray(node)) node.forEach(walk); else if (node && typeof node === 'object') { values.push(node); walk(node.children) } }; walk(tree); return values }
   const button = label => nodes().find(node => node.type === 'button' && node.children.includes(label))
@@ -199,4 +199,48 @@ test('derived graph relationships show endpoints without fetching or exposing re
   f.render();assert.equal(f.listCalls,calls);assert.ok(f.button('Task title'));assert.ok(f.button('Memory text'))
   assert.equal(f.button('memorySave'),undefined);assert.equal(f.button('memoryDelete'),undefined)
   f.button('memoryClearSelection').props.onClick();f.render();assert.equal(f.nodes().find(node=>node.type==='MemoryGraph').props.selected,null)
+})
+
+test('scoped memory details preserve source and cannot overwrite hidden shared fields', async t => {
+  const reads=[]
+  const f=fixture(t,(params,signal,method)=>{
+    reads.push({params,method})
+    if(params.entityId)return {id:params.entityId,type:'entity',name:'Atlas',attributes:{},tags:[],aliases:[],sources:[]}
+    return {records:[{id:'atlas',type:'entity',name:'Atlas'}],supplementary:[],hasMore:false}
+  })
+  f.requests[0].resolve({running:false});await f.settle();f.render()
+  const source=()=>f.nodes().find(x=>x.type==='label'&&x.children.includes('memorySource')).children[1]
+  source().props.onChange({currentTarget:{value:'dsh'}});f.render()
+  f.nodes().find(x=>x.type==='form').props.onSubmit({preventDefault(){}})
+  await f.settle();f.render()
+  f.nodes().find(x=>x.props.className==='pac-memory-record').props.onClick()
+  await f.settle();f.render()
+  assert.equal(reads.at(-1).params.entityId,'atlas');assert.equal(reads.at(-1).params.sourceSystem,'dsh')
+  assert.equal(f.button('memorySave').props.disabled,true)
+  assert.ok(f.nodes().some(x=>x.children.includes('memoryScopedEditHint')))
+  assert.equal(f.nodes().find(x=>x.type==='label'&&x.children.includes('memorySearchLabel')).children[1].props.disabled,false)
+  f.button('memoryReset').props.onClick();await f.settle();f.render()
+  f.nodes().find(x=>x.props.className==='pac-memory-record').props.onClick()
+  await f.settle();f.render()
+  assert.equal(f.button('memorySave').props.disabled,false)
+})
+
+test('scoped task message pagination retains source on every page',async t=>{
+  const pages=[]
+  const f=fixture(t,params=>{
+    if(params.sessionTaskId){
+      pages.push(params)
+      return {id:params.sessionTaskId,type:'session-task',title:'Task',version:'v1',entities:[],memories:[],messages:[{id:'message-'+pages.length,evidenceId:'evidence-'+pages.length,role:'user'}],hasMore:pages.length===1}
+    }
+    return {records:[{id:'task',type:'session-task',title:'Task'}],supplementary:[],hasMore:false}
+  })
+  f.requests[0].resolve({running:false});await f.settle();f.render()
+  f.nodes().find(x=>x.type==='label'&&x.children.includes('memorySource')).children[1].props.onChange({currentTarget:{value:'codex'}})
+  f.render();f.nodes().find(x=>x.type==='form').props.onSubmit({preventDefault(){}})
+  await f.settle();f.render()
+  f.nodes().find(x=>x.props.className==='pac-memory-record').props.onClick()
+  await f.settle();f.render();f.button('memoryLoadMore').props.onClick()
+  await f.settle();f.render()
+  assert.equal(pages.length,2);assert.ok(pages.every(x=>x.sourceSystem==='codex'))
+  assert.equal(pages[1].offset,1);assert.equal(pages[1].version,'v1')
 })

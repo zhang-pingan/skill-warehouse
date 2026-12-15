@@ -220,7 +220,12 @@ test('raw supplementary recall respects session and project scopes and has its o
     const project = f.ledger.upsertProject({ name: 'Review', canonicalPath: f.root })
     assert.equal(f.history.list({ query: 'telescope', rawSearch: true }).supplementary.length, 3)
     assert.equal(f.history.list({ query: 'telescope', rawSearch: true, sessionId: 'other' }).supplementary.length, 0)
-    assert.equal(f.history.list({ query: 'telescope', rawSearch: true, projectId: 'other' }).supplementary.length, 0)
+    assert.throws(() => f.history.list({ query: 'telescope', rawSearch: true, projectId: 'other' }),
+      { code: 'MEMORY_PROJECT_NOT_FOUND', statusCode: 404 })
+    const emptyPath = path.join(f.root, 'empty')
+    mkdirSync(emptyPath)
+    const empty = f.ledger.upsertProject({ name: 'Empty', canonicalPath: emptyPath })
+    assert.equal(f.history.list({ query: 'telescope', rawSearch: true, projectId: empty.projectId }).supplementary.length, 0)
     assert.equal(f.history.list({ query: 'telescope', rawSearch: true, projectId: project.projectId }).supplementary.length, 3)
     assert.equal(f.history.list({ query: 'telescope', rawSearch: true, taskId: 'other' }).supplementary.length, 0)
     const page = f.service.memory.list({ query: 'telescope', rawSearch: true, limit: 2 })

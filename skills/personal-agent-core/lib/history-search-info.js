@@ -4,7 +4,7 @@ export function historySearchInfo(search, query, filters, sort) {
     terms: search?.fullTerms ?? [], supplementalNames: search?.supplemental ?? [], weakTerms: search ? [...search.fragments.keys()] : [],
     topicTerms: search?.topics ?? [], fallbackTerms: search?.topics ?? [], minimumWeakMatches: search?.minimum ?? null, filters,
     ...(search?.queryWeights ? { weighting: { source: 'caller', scope: 'history-tasks', applied: sort !== 'recent', terms: search.queryWeights } } : {}),
-    guidance: 'Task coverage combines eligible task fields and owned messages. Previews are bounded source excerpts. Read memory_get with sessionTaskId to list task messages, or sessionTaskId and evidenceId to read a cited message. Unassigned raw leads use historyMessageId. Keep query and filters when paging; processing coverage is separate from page completion.' }
+    guidance: 'Task coverage combines eligible task fields and owned messages. Previews are bounded source excerpts. Read memory_get with sessionTaskId to list task messages, or sessionTaskId and evidenceId to read a cited message. Unassigned raw leads use historyMessageId. Keep projectId and sourceSystem on every detail/context read, and keep query and filters when paging; processing coverage is separate from page completion.' }
 }
 
 /** Explain task-wide coverage without counting weak terms as complete query words. */

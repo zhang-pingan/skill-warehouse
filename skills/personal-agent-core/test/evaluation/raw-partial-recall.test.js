@@ -125,13 +125,33 @@ test('project, source, time, ownership and redaction filters constrain partial h
   const base = await f.service.operate(args)
   assert(base.supplementary.some(row => row.id === f.item.target))
   assert.equal((await f.service.operate({ ...args, sourceSystem: 'codex' })).supplementaryTotal, 0)
-  assert.equal((await f.service.operate({ ...args, projectId: 'project_missing' })).supplementaryTotal, 0)
+  await assert.rejects(f.service.operate({ ...args, projectId: 'project_missing' }), { code: 'MEMORY_PROJECT_NOT_FOUND', statusCode: 404 })
   assert.equal((await f.service.operate({ ...args, to: '2026-08-02T00:00:00Z' })).supplementary.some(row => row.id === f.item.target), true)
   f.service.database.db.prepare("UPDATE history_messages SET ownership='assigned' WHERE message_id=?").run(f.item.target)
   assert.equal((await f.service.operate(args)).supplementary.some(row => row.id === f.item.target), false)
   f.service.database.db.prepare("UPDATE history_messages SET ownership='unresolved' WHERE message_id=?").run(f.item.target)
   f.service.database.db.prepare("UPDATE evidence SET redaction_state='hidden' WHERE evidence_id=?").run(f.maps.messages.get(f.item.target))
   assert.equal((await f.service.operate(args)).supplementary.some(row => row.id === f.item.target), false)
+})
+
+test('registered empty and nonmatching projects exclude partial hits from a different project', async t => {
+  const { corpus, cases } = rawPartialRecallCorpus('confirm')
+  const item = cases[0]
+  const other = 'r027-confirm-2'
+  const families = corpus.families.filter(row => [item.projectId, other].includes(row.id))
+  const f = await createFixture({ ...corpus, families })
+  t.after(() => f.close())
+  const empty = f.service.ledger.upsertProject({ name: 'empty', canonicalPath: f.root + '/empty' })
+  const search = projectId => f.service.operate({ action: 'search_history', query: item.query, projectId, limit: 20 })
+  assert.ok((await search(f.maps.projects.get(item.projectId))).supplementary.some(row => row.id === item.target))
+  for (const [projectId, sessions] of [[empty.projectId, 0], [f.maps.projects.get(other), 1]]) {
+    const page = await search(projectId)
+    assert.equal(page.coverage.sessions, sessions)
+    assert.equal(page.total, 0)
+    assert.equal(page.supplementaryTotal, 0)
+    assert.deepEqual(page.supplementary, [])
+    assert.equal(page.supplementaryHasMore, false)
+  }
 })
 
 test('supplemental labels remain strict and do not become partial rows', async t => {

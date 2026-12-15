@@ -5,7 +5,7 @@ import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 import { cleanText, nowIso, parseJson, sha256, stableId } from './ids.js'
 import { completeSearchTerms, searchTerms, matchedSearchTerms, matchesSearchTerms, resolveQueryWeights, normalizeTaskLabel, compileHistoryPreviewPhrase } from './fts.js'
 import { refreshMemorySearchIndex } from './memory-search-index.js'
-import { MemoryProjectScope, containsOnlyProjectQuotes, evidenceProject } from './memory-project-scope.js'
+import { MemoryProjectScope } from './memory-project-scope.js'
 import { readEvidenceContext } from './evidence-context.js'
 import { recallMemories } from './memory-recall.js'
 
@@ -82,12 +82,12 @@ export class MemorySystem {
         SELECT 1 FROM session_task_messages l JOIN history_messages m USING(message_id)
         WHERE l.session_task_id=? AND m.evidence_id=e.evidence_id
       )))`).get(evidenceId, Number(!!context), sessionTaskId, sessionTaskId)
-    if (!row) return null
+    if (!row || project && !project.has('experience',evidenceId)) return null
     const neighbors = context && readEvidenceContext(this.db, row, {
-      ...context, sessionTaskId, projectId: project?.projectId, bodyBudget: this.service.config.memoryContextOutputChars,
+      ...context, sessionTaskId, project, bodyBudget: this.service.config.memoryContextOutputChars,
     }, source => this.sourceView(source))
     if (project) return {
-      id: evidenceId, type: 'experience', content: row.content, projectId: project.projectId,
+      id: evidenceId, type: 'experience', content: row.content, ...project.filters,
       source: this.sourceView({ ...row, stance: 'source', quote: null }),
       ...neighbors,
     }
@@ -128,7 +128,8 @@ export class MemorySystem {
           AND json_extract(object_json,'$.entityId')=? AND memory_state NOT IN ('superseded','retracted')
           ORDER BY recorded_at DESC LIMIT 1`).get(edge.from_id, edge.relation, edge.to_id)
       : null)
-    const evidenceId = support?.evidenceId ?? edge.evidence_id
+    const evidenceId = support?.evidenceId ?? edge.evidence_id ?? (project && edge.from_kind==='memory' && edge.relation==='about'
+      ? this.supportingEvidence(edge.from_id,{project}) : null)
     return {
       id: edge.edge_id,
       type: 'relation',
@@ -158,11 +159,13 @@ export class MemorySystem {
   getProjectRelation(edgeId, project) {
     const edge = this.db.prepare('SELECT * FROM memory_edges WHERE edge_id=?').get(edgeId)
     if (!edge) return null
-    if (isEntityRelation(edge) && project.has('entity', edge.from_id) && project.has('entity', edge.to_id)) {
-      const support = this.relationSupport(edge, { project })
-      if (support) return this.getRelation(edgeId, { project, support })
+    const options={project,at:nowIso(this.service.ledger.clock),includeCandidates:true}
+    if (!this.recallableRelation(edge,options)) return null
+    if (isEntityRelation(edge)) {
+      if (!project.has('entity',edge.from_id) || !project.has('entity',edge.to_id)) return null
+      const support = this.relationSupport(edge, options)
+      return support ? this.getRelation(edgeId, { project, support }) : null
     }
-    if (!project.hasEdge(edge)) return null
     const relation = this.getRelation(edgeId, { project })
     if (!project.has('memory', relation.memoryId)) relation.memoryId = null
     return relation
@@ -414,17 +417,12 @@ export class MemorySystem {
 
   /** Group the query terms supported by each eligible alias of a memory's entity. */
   matchingAliasTerms(terms, { projectId, sourceSystem }) {
+    const scope = new MemoryProjectScope(this.db,projectId,sourceSystem)
     const rows = this.db.prepare(`SELECT a.entity_id,a.alias,a.evidence_id FROM memory_aliases a
-      JOIN evidence e USING(evidence_id)
-      WHERE (${terms.map(() => 'instr(a.normalized_alias,?)>0').join(' OR ')})
-        AND e.redaction_state='none'
-        ${projectId === null ? '' : `AND ${evidenceProject('e')}=?`}
-        ${sourceSystem ? 'AND e.source_system=?' : ''}`)
+      WHERE (${terms.map(() => 'instr(a.normalized_alias,?)>0').join(' OR ')}) AND ${scope.aliasSql('a')} AND ${scope.entitySql('a')}`)
     const params = terms.map(term => term.toLocaleLowerCase())
-    if (projectId !== null) params.push(projectId)
-    if (sourceSystem) params.push(sourceSystem)
     const byEntity = new Map()
-    for (const row of rows.iterate(...params)) {
+    for (const row of rows.iterate(scope.params,...params)) {
       const matched = new Set(matchedSearchTerms(row.alias, terms))
       if (!matched.size) continue
       if (!byEntity.has(row.entity_id)) byEntity.set(row.entity_id, [])
@@ -443,44 +441,31 @@ export class MemorySystem {
     const count = Math.min(memorySearchMaxLimit, Math.max(1, Number.isSafeInteger(limit) ? limit : memorySearchDefaultLimit))
     const memoryPage = { offset: memoryOffset, limit: count, hasMore: false, nextOffset: null, returned: { direct: 0, taskLinked: 0 },
       remaining: { direct: 'no', taskLinked: 'no' }, linkedRecall: { status: 'disabled', reason: 'no-searchable-terms' } }
-    const project = projectId === null ? null : new MemoryProjectScope(this.db, projectId)
+    const project = projectId === null && sourceSystem === null ? null : new MemoryProjectScope(this.db, projectId, sourceSystem)
     const terms = searchTerms(text)
-    if (!terms.length) return { query: text, memories: [], memoryPage, entities: [], relations: [], experiences: [], tasks: [], sessionTasks: [], historyPage: { offset, nextOffset: offset + count, hasMore: false, total: 0, supplementaryTotal: 0 }, coverage: this.service.ledger.history.coverage(projectId) }
+    if (!terms.length) return { query: text, memories: [], memoryPage, entities: [], relations: [], experiences: [], tasks: [], sessionTasks: [], historyPage: { offset, nextOffset: offset + count, hasMore: false, total: 0, supplementaryTotal: 0 }, coverage: this.service.ledger.history.coverage({projectId,sourceSystem}) }
     const historical = asOf !== null
     const currentTime = historical ? validity(asOf, null)[0] : nowIso(this.service.ledger.clock)
     const history = includeHistory
-      ? this.service.ledger.history.list({query:text,queryWeights,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_projectCoverage:!!project,_matchPreviews:true,_matchedTasks:true})
-      : {records:[],supplementary:[],coverage:this.service.ledger.history.coverage(projectId)}
+      ? this.service.ledger.history.list({query:text,queryWeights,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_matchPreviews:true,_matchedTasks:true})
+      : {records:[],supplementary:[],coverage:this.service.ledger.history.coverage({projectId,sourceSystem})}
     const recall = recallMemories(this, text, { count, memoryOffset, includeHistory, history, includeCandidates, state, historical, at: currentTime,
       project, sourceSystem, entityId, from, to, queryWeights: directWeights, explanationChars: this.service.config.memoryContextOutputChars })
     const entityClauses = terms.map(() => '(e.canonical_name LIKE ? ESCAPE \'\\\' OR a.alias LIKE ? ESCAPE \'\\\')')
     const entityParams = terms.flatMap(term => { const pattern = `%${term.replace(/[\\%_]/gu, '\\$&')}%`; return [pattern, pattern] })
     if (!includeCandidates) entityClauses.push("e.entity_state IN ('confirmed','user-stated')")
-    entityClauses.push(`EXISTS(SELECT 1 FROM memory_entity_sources valid JOIN evidence source USING(evidence_id)
-      JOIN source_blobs blob USING(content_hash)
-      WHERE valid.entity_id=e.entity_id AND source.redaction_state='none'
-        ${project ? `AND ${evidenceProject('source')}=?${sourceSystem ? ' AND source.source_system=?' : ''}` : ''}
-        AND instr(source_text(blob.content,blob.compressed,blob.content_hash),valid.quote)>0)`)
-    if (project) {
-      entityParams.push(projectId)
-      if (sourceSystem) entityParams.push(sourceSystem)
-    }
+    const entityScope = project ?? new MemoryProjectScope(this.db)
+    entityClauses.push(entityScope.entitySql('e'))
     if (entityId) { entityClauses.push('e.entity_id=?'); entityParams.push(entityId) }
-    if (sourceSystem && !project) {
-      entityClauses.push('EXISTS(SELECT 1 FROM memory_entity_sources s JOIN evidence src USING(evidence_id) WHERE s.entity_id=e.entity_id AND src.source_system=?)')
-      entityParams.push(sourceSystem)
-    }
     if (from) { entityClauses.push('e.recorded_at>=?'); entityParams.push(from) }
     if (to) { entityClauses.push('e.recorded_at<=?'); entityParams.push(to) }
     const entityQuery = normalizeTaskLabel(text)
     const entityPhrase = new RegExp(compileHistoryPreviewPhrase(text).source, 'u')
     const entityRows = this.db.prepare(`SELECT DISTINCT e.* FROM memory_entities e LEFT JOIN memory_aliases a USING(entity_id)
       WHERE ${entityClauses.join(' AND ')} ORDER BY e.updated_at DESC,e.entity_id`)
-      .all(...entityParams).flatMap(row => {
-        const aliases = this.db.prepare(`SELECT a.alias,a.evidence_id FROM memory_aliases a JOIN evidence e USING(evidence_id)
-          JOIN source_blobs b USING(content_hash) WHERE a.entity_id=? AND e.redaction_state='none'
-          AND instr(source_text(b.content,b.compressed,b.content_hash),a.alias)>0`).all(row.entity_id)
-        const names = [row.canonical_name, ...aliases.filter(alias => !project || project.has('experience', alias.evidence_id)).map(alias => alias.alias)]
+      .all(entityScope.params,...entityParams).flatMap(row => {
+        const aliases = entityScope.aliases(row.entity_id)
+        const names = [row.canonical_name, ...aliases.map(alias => alias.alias)]
         const matchedNames = names.filter(name => matchesSearchTerms(name, terms)).map(normalizeTaskLabel)
         if (!matchedNames.length) return []
         const rank = normalizeTaskLabel(row.canonical_name) === entityQuery ? 3
@@ -492,7 +477,7 @@ export class MemorySystem {
       })
     const relationTerms = terms.map(() => "(r.relation LIKE ? ESCAPE '\\' OR fe.canonical_name LIKE ? ESCAPE '\\' OR te.canonical_name LIKE ? ESCAPE '\\' OR fm.content LIKE ? ESCAPE '\\' OR tm.content LIKE ? ESCAPE '\\')")
     const relationParams = terms.flatMap(term => Array.from({ length: 5 }, () => `%${term.replace(/[\\%_]/gu, '\\$&')}%`))
-    const relationOptions = { includeCandidates, at: currentTime, historical, includeHistory, project, sourceSystem }
+    const relationOptions = { includeCandidates, at: currentTime, historical, includeHistory, project: entityId ? entityScope : project, sourceSystem }
     const edges = this.db.prepare(`SELECT r.*,fe.canonical_name AS from_name,te.canonical_name AS to_name,
       fm.content AS from_content,tm.content AS to_content FROM memory_edges r
       LEFT JOIN memory_entities fe ON r.from_kind='entity' AND fe.entity_id=r.from_id
@@ -503,6 +488,7 @@ export class MemorySystem {
         AND (? IS NULL OR ((r.from_kind='entity' AND r.from_id=?) OR (r.to_kind='entity' AND r.to_id=?)))
         AND NOT (r.from_kind='memory' AND r.to_kind='experience')
         AND (? IS NULL OR (r.from_kind='entity' AND r.to_kind='entity')
+          OR (r.from_kind='memory' AND r.to_kind='entity' AND r.relation='about' AND r.evidence_id IS NULL)
           OR EXISTS(SELECT 1 FROM evidence src WHERE src.evidence_id=r.evidence_id AND src.source_system=?))
         AND (? IS NULL OR r.recorded_at>=?) AND (? IS NULL OR r.recorded_at<=?)
       ORDER BY r.recorded_at DESC,r.edge_id`).iterate(...relationParams, entityId, entityId, entityId, sourceSystem, sourceSystem, from, from, to, to)
@@ -522,7 +508,7 @@ export class MemorySystem {
         relation.validFrom = assertion.valid_from
         relation.validTo = assertion.valid_to
         relation.sources = this.get(assertion.memory_id).sources.filter(source =>
-          (!project || project.has('experience', source.evidenceId)) && (!sourceSystem || source.citation.system === sourceSystem))
+          (!project || project.hasSource(source)) && (!sourceSystem || source.citation.system === sourceSystem))
         relation.source = relation.sources.find(source => source.stance === 'supports' && source.evidenceId === evidenceId)
       }
       relationRows.push({ ...relation, from: endpoint(relation.from), to: endpoint(relation.to) })
@@ -540,15 +526,10 @@ export class MemorySystem {
   }
 
   supportingEvidence(memoryId, { project = null, sourceSystem = null } = {}) {
-    const sources = this.db.prepare(`SELECT s.evidence_id FROM memory_sources s JOIN evidence e USING(evidence_id) JOIN source_blobs b USING(content_hash)
-      WHERE s.memory_id=? AND s.stance='supports' AND e.redaction_state='none'
-      AND (s.quote IS NOT NULL AND instr(source_text(b.content,b.compressed,b.content_hash),s.quote)>0 OR s.quote IS NULL AND e.author_role='user')
-      AND (? IS NULL OR e.source_system=?)
-      ORDER BY s.evidence_id`).iterate(memoryId, sourceSystem, sourceSystem)
-    for (const source of sources) {
-      if (!project || project.has('experience', source.evidence_id)) return source.evidence_id
-    }
-    return null
+    const scope=project ?? new MemoryProjectScope(this.db,null,sourceSystem)
+    return this.db.prepare(`SELECT s.evidence_id FROM memory_sources s
+      WHERE s.memory_id=? AND ${scope.memorySourceSql('s')}
+      ORDER BY s.evidence_id LIMIT 1`).get(scope.params,memoryId)?.evidence_id ?? null
   }
 
   relationSupport(edge, { includeCandidates = true, at, historical, project, sourceSystem, excludedMemoryId = null } = {}) {
@@ -577,7 +558,7 @@ export class MemorySystem {
       if (kind === 'entity') {
         const entity = this.db.prepare('SELECT * FROM memory_entities WHERE entity_id=?').get(id)
         if (!entity || !options.includeCandidates && !visibleStates.has(entity.entity_state)) return false
-        if (entityRelation && options.project && !options.project.has('entity', id)) return false
+        if (options.project && !options.project.has('entity', id)) return false
         if (!this.db.prepare(`SELECT 1 FROM memory_entity_sources s JOIN evidence e USING(evidence_id) JOIN source_blobs b USING(content_hash)
           WHERE s.entity_id=? AND e.redaction_state='none' AND instr(source_text(b.content,b.compressed,b.content_hash),s.quote)>0 LIMIT 1`).get(id)) return false
       }
@@ -588,17 +569,15 @@ export class MemorySystem {
   findTasks(query, limit, { projectId = null, entityId = null, from = null, to = null, sourceSystem = null } = {}) {
     const terms = searchTerms(query)
     if (!terms.length) return []
-    return this.db.prepare(`SELECT DISTINCT t.task_id,t.objective,t.task_state,t.created_at,t.updated_at,t.completed_at FROM tasks t
-      LEFT JOIN memory_edges e ON (e.from_kind='task' AND e.from_id=t.task_id) OR (e.to_kind='task' AND e.to_id=t.task_id)
-      WHERE (${terms.map(() => 't.objective LIKE ? ESCAPE \'\\\'').join(' AND ')}) AND (? IS NULL OR EXISTS(SELECT 1 FROM memory_edges linked WHERE
-        ((linked.from_kind='task' AND linked.from_id=t.task_id AND linked.to_kind='entity' AND linked.to_id=?) OR
-         (linked.to_kind='task' AND linked.to_id=t.task_id AND linked.from_kind='entity' AND linked.from_id=?))))
-        AND (? IS NULL OR EXISTS(SELECT 1 FROM task_sessions ts JOIN session_refs s USING(session_ref_id) WHERE ts.task_id=t.task_id AND s.system=?))
-        ${projectId === null ? '' : 'AND t.project_id=?'}
+    const scope = new MemoryProjectScope(this.db,projectId,sourceSystem)
+    if (entityId && !scope.has('entity',entityId)) return []
+    return this.db.prepare(`SELECT t.task_id,t.objective,t.task_state,t.created_at,t.updated_at,t.completed_at FROM tasks t
+      WHERE ${scope.taskSql('t')} ${entityId ? 'AND '+scope.entityEdgeSql('task','t.task_id') : ''}
+        AND (${terms.map(() => "t.objective LIKE ? ESCAPE '\\'").join(' AND ')})
         AND (? IS NULL OR t.created_at>=?) AND (? IS NULL OR t.created_at<=?)
       ORDER BY t.updated_at DESC,t.task_id`)
-      .all(...terms.map(term => `%${term.replace(/[\\%_]/gu, '\\$&')}%`), entityId, entityId, entityId, sourceSystem, sourceSystem,
-        ...(projectId === null ? [] : [projectId]), from, from, to, to)
+      .all(scope.params,...(entityId ? [entityId,entityId] : []),
+        ...terms.map(term => `%${term.replace(/[\\%_]/gu, '\\$&')}%`),from,from,to,to)
       .filter(row => matchesSearchTerms(row.objective, terms)).slice(0, limit)
       .map(row => ({ id: row.task_id, objective: row.objective, state: row.task_state, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at }))
   }
@@ -606,6 +585,7 @@ export class MemorySystem {
   /** Browse persisted experience, graph, task and index records for the memory browser. */
   list(options = {}) {
     const {type='all',limit=50,offset=0}=options
+    const scope = options.projectId == null && options.sourceSystem == null && !options.entityId ? null : new MemoryProjectScope(this.db,options.projectId??null,options.sourceSystem??null)
     const version=sha256(JSON.stringify([
       this.db.prepare('SELECT session_ref_id,revision,published_revision FROM history_sessions ORDER BY session_ref_id').all(),
       this.db.prepare('SELECT session_task_id,context_version FROM session_tasks ORDER BY session_task_id').all(),
@@ -628,30 +608,38 @@ export class MemorySystem {
     const links=[]
     const visible=new Set(records.slice(0,end).map(record=>record.type+':'+record.id))
     for(const edge of this.db.prepare('SELECT * FROM memory_edges').all()) {
-      if(visible.has(edge.from_kind+':'+edge.from_id) && visible.has(edge.to_kind+':'+edge.to_id))links.push({id:edge.edge_id,type:'relation',fromKind:edge.from_kind,fromId:edge.from_id,toKind:edge.to_kind,toId:edge.to_id,relation:edge.relation})
+      if (!visible.has(edge.from_kind+':'+edge.from_id) || !visible.has(edge.to_kind+':'+edge.to_id)) continue
+      if (scope && !this.getProjectRelation(edge.edge_id,scope)) continue
+      links.push({id:edge.edge_id,type:'relation',fromKind:edge.from_kind,fromId:edge.from_id,toKind:edge.to_kind,toId:edge.to_id,relation:edge.relation})
     }
     for(const task of page.filter(record=>record.type==='session-task')) {
-      for(const memory of this.db.prepare('SELECT r.memory_id,r.content,r.entity_id,e.canonical_name FROM session_task_memories l JOIN memory_records r USING(memory_id) LEFT JOIN memory_entities e USING(entity_id) WHERE l.session_task_id=?').all(task.id)) {
+      for(const memory of this.db.prepare(`SELECT r.memory_id,r.content,r.entity_id,json_extract(r.object_json,'$.entityId') AS object_entity,e.canonical_name FROM session_task_memories l JOIN memory_records r USING(memory_id) LEFT JOIN memory_entities e USING(entity_id) WHERE l.session_task_id=?`).all(task.id)) {
+        if (scope && !scope.hasTaskMemory(task.id,memory.memory_id)) continue
+        if (options.entityId && memory.entity_id!==options.entityId && memory.object_entity!==options.entityId) continue
         links.push({id:`${task.id}:${memory.memory_id}`,type:'relation',fromKind:'session-task',fromId:task.id,from:task.title,toKind:'memory',toId:memory.memory_id,to:memory.content,relation:'has-memory'})
-        if(memory.entity_id)links.push({id:`${task.id}:${memory.entity_id}`,type:'relation',fromKind:'session-task',fromId:task.id,from:task.title,toKind:'entity',toId:memory.entity_id,to:memory.canonical_name,relation:'involves'})
+        if(memory.entity_id && (!options.entityId || memory.entity_id===options.entityId) && (!scope || scope.has('entity',memory.entity_id)))links.push({id:`${task.id}:${memory.entity_id}`,type:'relation',fromKind:'session-task',fromId:task.id,from:task.title,toKind:'entity',toId:memory.entity_id,to:memory.canonical_name,relation:'involves'})
       }
     }
-    for(const task of page.filter(record=>record.type==='session-task'))for(const entity of this.service.ledger.history.entities(task.id))links.push({id:task.id+':'+entity.id,type:'relation',fromKind:'session-task',fromId:task.id,from:task.title,toKind:'entity',toId:entity.id,to:entity.name,relation:'involves'})
-    return {version,range:history.range??{from:options.from,to:options.to},records:page,graphRecords:[...page,...links],supplementary:history.supplementary.slice(offset,end),coverage:this.service.ledger.history.coverage(),hasMore:records.length>end||history.hasMore||knowledge.hasMore||history.supplementaryTotal>end,nextOffset:end,offset,limit:count,index:this.indexStatus()}
+    for(const task of page.filter(record=>record.type==='session-task'))for(const entity of this.service.ledger.history.entities(task.id,scope??undefined))if(!options.entityId || entity.id===options.entityId)links.push({id:task.id+':'+entity.id,type:'relation',fromKind:'session-task',fromId:task.id,from:task.title,toKind:'entity',toId:entity.id,to:entity.name,relation:'involves'})
+    return {version,range:history.range??{from:options.from,to:options.to},records:page,graphRecords:[...page,...links],supplementary:history.supplementary.slice(offset,end),coverage:this.service.ledger.history.coverage(options),hasMore:records.length>end||history.hasMore||knowledge.hasMore||history.supplementaryTotal>end,nextOffset:end,offset,limit:count,index:this.indexStatus()}
   }
 
-  listKnowledge({ type = 'all', query = '', state = null, sourceSystem = null, entityId = null, from = null, to = null, limit = 50, offset = 0, _window = 0 } = {}) {
+  listKnowledge({ type = 'all', query = '', state = null, projectId = null, sourceSystem = null, entityId = null, from = null, to = null, limit = 50, offset = 0, _window = 0 } = {}) {
     if (!['all','experience','memory','entity','relation','task','candidates'].includes(type)) throw new TypeError('Memory record type is invalid')
+    const scoped = projectId !== null || sourceSystem !== null
+    const scope = scoped || entityId ? new MemoryProjectScope(this.db,projectId,sourceSystem) : null
+    const bindings = scope ? [scope.params] : []
     if (type === 'candidates') state = 'candidate'
     const count = _window || Math.min(200, Math.max(1, Number.isSafeInteger(limit) ? limit : 50))
     const start = Math.max(0, Number.isSafeInteger(offset) ? offset : 0)
     const end = start + count
     const scanLimit = end + 1
     const queryText = cleanText(query, 500)
+    if (entityId && !scope.has('entity',entityId)) return { records: [], limit: count, offset: start, hasMore: false, index: this.indexStatus() }
     const records = []
     if (type === 'experience') {
       const terms = searchTerms(query)
-      const clauses = ["e.source_type NOT LIKE 'memory\\_%' ESCAPE '\\'"]
+      const clauses = ["e.source_type NOT LIKE 'memory\\_%' ESCAPE '\\'", ...(scope ? [scope.evidenceSql('e')] : [])]
       const params = []
       if (terms.length) {
         clauses.push(`(${terms.map(() => '(source_text(b.content,b.compressed,b.content_hash) LIKE ? ESCAPE \'\\\' OR e.memory_note LIKE ? ESCAPE \'\\\' OR e.memory_tags_json LIKE ? ESCAPE \'\\\')').join(' OR ')})`)
@@ -662,34 +650,35 @@ export class MemorySystem {
       if (from) { clauses.push('COALESCE(e.occurred_at,e.ingested_at)>=?'); params.push(from) }
       if (to) { clauses.push('COALESCE(e.occurred_at,e.ingested_at)<=?'); params.push(to) }
       if (entityId) {
-        clauses.push(`(EXISTS(SELECT 1 FROM memory_entity_sources s WHERE s.evidence_id=e.evidence_id AND s.entity_id=?)
-          OR EXISTS(SELECT 1 FROM memory_sources s JOIN memory_records r USING(memory_id) WHERE s.evidence_id=e.evidence_id AND (r.entity_id=? OR json_extract(r.object_json,'$.entityId')=?))
-          OR EXISTS(SELECT 1 FROM memory_edges l WHERE l.from_kind='experience' AND l.from_id=e.evidence_id AND l.to_kind='entity' AND l.to_id=?))`)
-        params.push(entityId, entityId, entityId, entityId)
+        clauses.push(`(EXISTS(SELECT 1 FROM memory_entity_sources es WHERE es.evidence_id=e.evidence_id AND es.entity_id=? AND ${scope.entitySourceSql('es')})
+          OR EXISTS(SELECT 1 FROM memory_sources ms JOIN memory_records r USING(memory_id) WHERE ms.evidence_id=e.evidence_id
+            AND (r.entity_id=? OR json_extract(r.object_json,'$.entityId')=?) AND ${scope.memorySourceSql('ms')} AND ${scope.memorySql('r')})
+          OR ${scope.entityEdgeSql('experience','e.evidence_id')})`)
+        params.push(entityId,entityId,entityId,entityId,entityId)
       }
       const rows = this.db.prepare(`SELECT e.evidence_id,e.source_system,e.source_external_id,e.source_uri,e.source_offset_json,e.source_type,e.author_role,e.occurred_at,e.ingested_at,e.memory_note,e.memory_tags_json,source_text(b.content,b.compressed,b.content_hash) AS content
-        FROM evidence e JOIN source_blobs b USING(content_hash) WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(e.occurred_at,e.ingested_at) DESC,e.evidence_id LIMIT ?`).all(...params, scanLimit)
+        FROM evidence e JOIN source_blobs b USING(content_hash) WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(e.occurred_at,e.ingested_at) DESC,e.evidence_id LIMIT ?`).all(...bindings,...params, scanLimit)
       records.push(...rows.map(row => ({ id: row.evidence_id, type: 'experience', kind: row.source_type, state: 'source', content: row.content, note: row.memory_note, tags: parseJson(row.memory_tags_json, []), recordedAt: row.occurred_at ?? row.ingested_at, source: this.sourceView({ ...row, evidence_id: row.evidence_id, stance: 'source', quote: null }) })))
     }
     if (['all','memory','candidates'].includes(type)) {
       const terms = searchTerms(query)
-      const clauses = ['1']
+      const clauses = scope ? [scope.memorySql('r')] : ['1']
       const params = []
       if (terms.length) {
         clauses.push(`(${terms.map(() => '(r.content LIKE ? ESCAPE \'\\\' OR COALESCE(e.canonical_name,\'\') LIKE ? ESCAPE \'\\\')').join(' OR ')})`)
         params.push(...terms.flatMap(term => { const pattern = `%${term.replace(/[\\%_]/gu, '\\$&')}%`; return [pattern, pattern] }))
       } else if (queryText) clauses.push('0')
       if (state) { clauses.push('r.memory_state=?'); params.push(state) }
-      if (sourceSystem) { clauses.push('EXISTS(SELECT 1 FROM memory_sources s JOIN evidence src USING(evidence_id) WHERE s.memory_id=r.memory_id AND src.source_system=?)'); params.push(sourceSystem) }
-      if (entityId) { clauses.push('r.entity_id=?'); params.push(entityId) }
+
+      if (entityId) { clauses.push("(r.entity_id=? OR json_extract(r.object_json,'$.entityId')=?)"); params.push(entityId,entityId) }
       if (from) { clauses.push('COALESCE(r.valid_from,r.recorded_at)>=?'); params.push(from) }
       if (to) { clauses.push('COALESCE(r.valid_from,r.recorded_at)<=?'); params.push(to) }
-      const rows = this.db.prepare(`SELECT r.*,e.canonical_name FROM memory_records r LEFT JOIN memory_entities e USING(entity_id) WHERE ${clauses.join(' AND ')} ORDER BY r.recorded_at DESC,r.memory_id LIMIT ?`).all(...params, scanLimit)
-      records.push(...rows.map(row => ({ ...rowMemory(row), type: 'memory', entityName: row.canonical_name, sources: this.get(row.memory_id)?.sources ?? [] })))
+      const rows = this.db.prepare(`SELECT r.*,e.canonical_name FROM memory_records r LEFT JOIN memory_entities e ON e.entity_id=r.entity_id ${scope ? `AND ${scope.entitySql('e')}` : ''} WHERE ${clauses.join(' AND ')} ORDER BY r.recorded_at DESC,r.memory_id LIMIT ?`).all(...bindings,...params, scanLimit)
+      records.push(...rows.map(row => { const value=this.get(row.memory_id); return { ...(scoped ? scope.memoryView(value) : {...rowMemory(row),type:'memory',sources:value.sources}),entityName:row.canonical_name } }))
     }
     if (['all','entity','candidates'].includes(type)) {
       const terms = searchTerms(query)
-      const clauses = ['1']
+      const clauses = scope ? [scope.entitySql('e')] : ['1']
       const params = []
       if (terms.length) {
         clauses.push(`(${terms.map(() => '(e.canonical_name LIKE ? ESCAPE \'\\\' OR a.alias LIKE ? ESCAPE \'\\\')').join(' OR ')})`)
@@ -698,11 +687,11 @@ export class MemorySystem {
       if (state) { clauses.push('e.entity_state=?'); params.push(state) }
       if (from) { clauses.push('e.recorded_at>=?'); params.push(from) }
       if (to) { clauses.push('e.recorded_at<=?'); params.push(to) }
-      if (sourceSystem) { clauses.push('EXISTS(SELECT 1 FROM memory_entity_sources s JOIN evidence src USING(evidence_id) WHERE s.entity_id=e.entity_id AND src.source_system=?)'); params.push(sourceSystem) }
+
       if (entityId) { clauses.push('e.entity_id=?'); params.push(entityId) }
       const dateOrder = type === 'candidates' ? 'e.recorded_at' : 'e.updated_at'
-      const rows = this.db.prepare(`SELECT DISTINCT e.* FROM memory_entities e LEFT JOIN memory_aliases a USING(entity_id) WHERE ${clauses.join(' AND ')} ORDER BY ${dateOrder} DESC,e.entity_id LIMIT ?`).all(...params, scanLimit)
-      records.push(...rows.map(row => ({ ...rowEntity(row), type: 'entity', aliases: this.db.prepare('SELECT alias,evidence_id,recorded_at FROM memory_aliases WHERE entity_id=? ORDER BY alias').all(row.entity_id) })))
+      const rows = this.db.prepare(`SELECT DISTINCT e.* FROM memory_entities e LEFT JOIN memory_aliases a ON a.entity_id=e.entity_id ${scope ? `AND ${scope.aliasSql('a')}` : ''} WHERE ${clauses.join(' AND ')} ORDER BY ${dateOrder} DESC,e.entity_id LIMIT ?`).all(...bindings,...params, scanLimit)
+      records.push(...rows.map(row => ({ ...(scoped ? scope.entityView(rowEntity(row)) : rowEntity(row)), type: 'entity', aliases: scope ? scope.aliases(row.entity_id) : this.db.prepare('SELECT alias,evidence_id,recorded_at FROM memory_aliases WHERE entity_id=? ORDER BY alias').all(row.entity_id) })))
     }
     if (type === 'relation') {
       const terms = searchTerms(query)
@@ -715,7 +704,6 @@ export class MemorySystem {
       if (state && state !== 'recorded') clauses.push('0')
       if (from) { clauses.push('e.recorded_at>=?'); params.push(from) }
       if (to) { clauses.push('e.recorded_at<=?'); params.push(to) }
-      if (sourceSystem) { clauses.push('EXISTS(SELECT 1 FROM evidence src WHERE src.evidence_id=e.evidence_id AND src.source_system=?)'); params.push(sourceSystem) }
       if (entityId) { clauses.push("((e.from_kind='entity' AND e.from_id=?) OR (e.to_kind='entity' AND e.to_id=?))"); params.push(entityId, entityId) }
       const rows = this.db.prepare(`SELECT e.*,COALESCE(fe.canonical_name,fm.content,ft.objective,fx.source_external_id,e.from_id) AS from_label,
         COALESCE(te.canonical_name,tm.content,tt.objective,tx.source_external_id,e.to_id) AS to_label
@@ -724,7 +712,12 @@ export class MemorySystem {
         LEFT JOIN memory_records fm ON e.from_kind='memory' AND fm.memory_id=e.from_id LEFT JOIN memory_records tm ON e.to_kind='memory' AND tm.memory_id=e.to_id
         LEFT JOIN tasks ft ON e.from_kind='task' AND ft.task_id=e.from_id LEFT JOIN tasks tt ON e.to_kind='task' AND tt.task_id=e.to_id
         LEFT JOIN evidence fx ON e.from_kind='experience' AND fx.evidence_id=e.from_id LEFT JOIN evidence tx ON e.to_kind='experience' AND tx.evidence_id=e.to_id
-        WHERE ${clauses.join(' AND ')} ORDER BY e.recorded_at DESC,e.edge_id LIMIT ?`).all(...params, scanLimit)
+        WHERE ${clauses.join(' AND ')} ORDER BY e.recorded_at DESC,e.edge_id ${scope ? '' : 'LIMIT ?'}`).all(...params,...(scope ? [] : [scanLimit]))
+        .flatMap(row=>{
+          if (!scope) return [row]
+          const relation=this.getProjectRelation(row.edge_id,scope)
+          return relation ? [{...row,evidence_id:relation.evidenceId}] : []
+        }).slice(0,scanLimit)
       records.push(...rows.map(row => ({ id: row.edge_id, type: 'relation', fromKind: row.from_kind, fromId: row.from_id, toKind: row.to_kind, toId: row.to_id, from: row.from_label, to: row.to_label, relation: row.relation,
         content: `${row.from_label} ${row.relation} ${row.to_label}`, state: 'recorded', recordedAt: row.recorded_at, evidenceId: row.evidence_id })))
     }
@@ -739,9 +732,9 @@ export class MemorySystem {
       if (state) { clauses.push('task_state=?'); params.push(state) }
       if (from) { clauses.push('created_at>=?'); params.push(from) }
       if (to) { clauses.push('created_at<=?'); params.push(to) }
-      if (sourceSystem) { clauses.push('EXISTS(SELECT 1 FROM task_sessions ts JOIN session_refs s USING(session_ref_id) WHERE ts.task_id=tasks.task_id AND s.system=?)'); params.push(sourceSystem) }
-      if (entityId) { clauses.push("EXISTS(SELECT 1 FROM memory_edges l WHERE (l.from_kind='task' AND l.from_id=tasks.task_id AND l.to_kind='entity' AND l.to_id=?) OR (l.to_kind='task' AND l.to_id=tasks.task_id AND l.from_kind='entity' AND l.from_id=?))"); params.push(entityId, entityId) }
-      const tasks = this.db.prepare(`SELECT task_id,objective,task_state,created_at,updated_at,completed_at FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC,task_id LIMIT ?`).all(...params, scanLimit)
+      if (scope) clauses.push(scope.taskSql('tasks'))
+      if (entityId) { clauses.push(scope.entityEdgeSql('task','tasks.task_id')); params.push(entityId,entityId) }
+      const tasks = this.db.prepare(`SELECT task_id,objective,task_state,created_at,updated_at,completed_at FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC,task_id LIMIT ?`).all(...bindings,...params, scanLimit)
       records.push(...tasks.map(row => ({ id: row.task_id, type: 'task', content: row.objective, state: row.task_state, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at })))
     }
     records.sort((a, b) => String(b.recordedAt ?? b.occurredAt ?? b.updatedAt ?? '').localeCompare(String(a.recordedAt ?? a.occurredAt ?? a.updatedAt ?? '')) || a.id.localeCompare(b.id))

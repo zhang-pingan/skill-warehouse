@@ -21,7 +21,7 @@ export function executeRead(db, request) {
     case 'discover': return discoverExecutionTargets(service, args)
     case 'verify-exact-continuation': return verifyExactContinuation(service, args)
     case 'get': {
-      if (args.projectId != null) return readProjectDetail(memory, ledger, db, args)
+      if (args.projectId != null || args.sourceSystem != null) return readScopedDetail(memory, ledger, db, args)
       if (args.historyMessageId) return ledger.history.message(args.historyMessageId)
       if (args.sessionTaskId && args.evidenceId) {
         const source = memory.getExperience(args.evidenceId, { sessionTaskId: args.sessionTaskId, context: args.evidenceContext })
@@ -43,11 +43,11 @@ export function executeRead(db, request) {
   }
 }
 
-/** Keep explicit project scope when opening a result from project-filtered search. */
-function readProjectDetail(memory, ledger, db, args) {
-  const project = new MemoryProjectScope(db, args.projectId)
+/** Keep the requested project and source on every detail read and nested reference. */
+function readScopedDetail(memory, ledger, db, args) {
+  const project = new MemoryProjectScope(db, args.projectId ?? null, args.sourceSystem ?? null)
   if (args.historyMessageId && project.has('historyMessage', args.historyMessageId)) {
-    return ledger.history.message(args.historyMessageId)
+    return ledger.history.message(args.historyMessageId,project)
   }
   if (!args.historyMessageId && args.sessionTaskId && project.has('historicalTask', args.sessionTaskId)) {
     if (args.evidenceId) {
@@ -55,13 +55,7 @@ function readProjectDetail(memory, ledger, db, args) {
         && memory.getExperience(args.evidenceId, { sessionTaskId: args.sessionTaskId, project, context: args.evidenceContext })
       if (source) return source
     } else {
-      const detail = ledger.history.get(args.sessionTaskId, { offset: args.offset ?? 0, limit: args.limit ?? 30, version: args.version })
-      return { ...detail, projectId: args.projectId,
-        entities: detail.entities.filter(item => project.has('entity', item.id)),
-        messages: detail.messages.filter(item => !item.evidenceId || project.has('experience', item.evidenceId))
-          .map(item => ({ ...item, owners: item.owners.filter(owner => project.has('historicalTask', owner.id)) })),
-        memories: detail.memories.filter(item => project.has('memory', item.id)),
-      }
+      return { ...ledger.history.get(args.sessionTaskId, { offset: args.offset ?? 0, limit: args.limit ?? 30, version: args.version, scope: project }), ...project.filters }
     }
   }
   if (!args.historyMessageId && !args.sessionTaskId) {
@@ -74,8 +68,13 @@ function readProjectDetail(memory, ledger, db, args) {
       const relation = memory.getProjectRelation(args.edgeId, project)
       if (relation) return relation
     }
-    if (args.taskId && project.has('task', args.taskId)) return { ...ledger.getTask(args.taskId), type: 'task' }
+    if (args.taskId && project.has('task', args.taskId)) {
+      const task=ledger.getTask(args.taskId)
+      return { ...task, type:'task', parentTaskId:project.has('task',task.parentTaskId)?task.parentTaskId:null,
+        sessions:task.sessions.filter(item=>db.prepare(`SELECT 1 FROM session_refs s WHERE s.session_ref_id=? AND ${project.sessionSql('s')}`).get(project.params,item.sessionRefId)),
+        executions:task.executions.filter(item=>project.sourceSystem===null || (item.executor_kind==='codex'?'codex':'dsh')===project.sourceSystem) }
+    }
   }
-  throw Object.assign(new Error('指定项目中没有该记录，请从项目检索结果中选择记录。'),
-    { code: 'MEMORY_PROJECT_RECORD_NOT_FOUND', statusCode: 404 })
+  throw Object.assign(new Error('指定项目或来源中没有该记录，请从当前范围的检索结果中选择记录。'),
+    { code: args.projectId != null ? 'MEMORY_PROJECT_RECORD_NOT_FOUND' : 'MEMORY_SCOPE_RECORD_NOT_FOUND', statusCode: 404 })
 }

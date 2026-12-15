@@ -1,4 +1,4 @@
-import { evidenceProject } from './memory-project-scope.js'
+import { MemoryProjectScope } from './memory-project-scope.js'
 import { MAX_TOOL_RESULT_LIMIT } from './runtime-settings.js'
 
 export const DEFAULT_EVIDENCE_CONTEXT_LIMIT = 100
@@ -19,12 +19,13 @@ export function evidenceContextOptions({ evidenceId, contextLimit, contextOffset
 }
 
 /** Read a page of readable neighboring messages by distance, then present it in source order. */
-export function readEvidenceContext(db, evidence, { sessionTaskId, projectId, limit, offset, bodyBudget }, sourceView) {
+export function readEvidenceContext(db, evidence, { sessionTaskId, project, limit, offset, bodyBudget }, sourceView) {
   const empty = { surrounding: [], contextPage: { limit, offset, nextOffset: null, hasMore: false } }
   if (!limit || !evidence.session_ref_id) return empty
   const anchor = db.prepare('SELECT message_id,source_order FROM history_messages WHERE session_ref_id=? AND evidence_id=? ORDER BY source_order,message_id LIMIT 1').get(evidence.session_ref_id, evidence.evidence_id)
   if (!anchor) return empty
 
+  const scope = project ?? new MemoryProjectScope(db)
   // Use the native order index on each side before merging by distance.
   const side = (operator, order) => `SELECT n.message_id AS id,n.source_order,${operator === '<' ? 1 : 0} AS preceding,e.evidence_id,e.source_system,e.source_external_id,e.source_uri,
       e.source_offset_json,e.occurred_at,e.ingested_at,e.author_role,e.redaction_state
@@ -32,15 +33,15 @@ export function readEvidenceContext(db, evidence, { sessionTaskId, projectId, li
     WHERE n.session_ref_id=? AND (n.source_order,n.message_id) ${operator} (?,?)
       AND n.evidence_id<>? AND e.redaction_state='none' AND e.session_ref_id=n.session_ref_id
       ${sessionTaskId ? 'AND EXISTS (SELECT 1 FROM session_task_messages l WHERE l.session_task_id=? AND l.message_id=n.message_id)' : ''}
-      ${projectId ? `AND ${evidenceProject('e')}=?` : ''}
+      AND ${scope.evidenceSql('e')}
     ORDER BY n.source_order ${order},n.message_id ${order} LIMIT ?`
   const sideLimit = offset + limit + 1
   const sideParameters = [evidence.session_ref_id, anchor.source_order, anchor.message_id, evidence.evidence_id,
-    ...(sessionTaskId ? [sessionTaskId] : []), ...(projectId ? [projectId] : []), sideLimit]
+    ...(sessionTaskId ? [sessionTaskId] : []), sideLimit]
   const rows = db.prepare(`WITH before_messages AS (${side('<', 'DESC')}), after_messages AS (${side('>', 'ASC')}),
     neighbors AS (SELECT * FROM before_messages UNION ALL SELECT * FROM after_messages)
     SELECT * FROM neighbors ORDER BY ABS(source_order-?),source_order,preceding DESC,CASE WHEN preceding THEN id END DESC,id LIMIT ? OFFSET ?`)
-    .all(...sideParameters, ...sideParameters, anchor.source_order, limit + 1, offset)
+    .all(scope.params, ...sideParameters, ...sideParameters, anchor.source_order, limit + 1, offset)
   const readBody = db.prepare(`SELECT source_text(b.content,b.compressed,b.content_hash) AS content
     FROM evidence e JOIN source_blobs b USING(content_hash) WHERE e.evidence_id=?`)
   const selected = []

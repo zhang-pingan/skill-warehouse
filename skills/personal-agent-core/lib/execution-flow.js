@@ -1,4 +1,5 @@
 /** Shared discovery and native preflight for execution and read-only route previews. */
+import { executionTargetConflict, assertExecutionTargetScope, acceptExecutionTarget } from './execution-scope.js'
 import { nowIso, stableId } from './ids.js'
 import path from 'node:path'
 import { resolveWorkerPolicy } from './worker-policy.js'
@@ -33,7 +34,8 @@ function resolveNamedSelection({ namedAlternatives, taskSelection, candidates, c
 export async function resolveExecutionIntent(service, args, { agent, signal, preview = false } = {}) {
   let discovery
   const result = await resolveIntent(service, args, { agent, signal, preview }, value => { discovery = value })
-  return explainExecutionResolution(result, discovery, args, service.config)
+  const changed = !result.blocked && executionTargetConflict(service,args,result.target)
+  return explainExecutionResolution(changed || result, discovery, args, service.config)
 }
 
 async function resolveIntent(service, args, { agent, signal, preview }, recordDiscovery) {
@@ -47,11 +49,6 @@ async function resolveIntent(service, args, { agent, signal, preview }, recordDi
     const selection = resolveNamedSelection(discovery)
     if (selection) return selection
   }
-  if (args.sessionId && args.sourceSystem && !args.taskId && !args.sessionTaskId && !args.projectId && !discovery.candidates.length) discovery.candidates.push({
-    candidateId:`native:${args.sourceSystem}:${args.sessionId}`,sessionId:args.sessionId,sourceSystem:args.sourceSystem,
-    objective:args.objective,state:'open',objectiveSimilarity:1,objectiveCompatible:true,sourceKind:args.sourceSystem==='codex'?'app_server_thread':null,
-    sources:[{type:'native-session',sessionId:args.sessionId}],entry:{reason:'explicit-id'},
-  })
   const explicit = !!(args.taskId || args.sessionTaskId || args.sessionId)
   const qualified = discovery.candidates.filter(item=> explicit || item.objectiveCompatible && executionConfidence(item) >= service.config.routeResumeThreshold)
   if (qualified.length > 1 && (explicit || executionConfidence(qualified[0])-executionConfidence(qualified[1]) < service.config.routeAmbiguityGap)) {
@@ -111,6 +108,8 @@ async function resolveIntent(service, args, { agent, signal, preview }, recordDi
 
 /** Reserve task admission even before its first native session exists; unresolved dispatch never permits replacement. */
 export function inspectTaskAdmission(service,target,args,{reservation=null}={}) {
+  const scopeConflict = executionTargetConflict(service,args,target)
+  if (scopeConflict) return scopeConflict
   if (service.executionRequests?.conflict(target,args,{reservation:reservation??args._triggerId})) return blocked('EXECUTION_SESSION_BUSY','该目标正在被另一项请求准备或派发，请等待原请求完成。',target,{waiting:true})
   if (!target?.taskId) return null
   const owner=service.nativeDispatches.get(`task:${target.taskId}`)
@@ -119,6 +118,9 @@ export function inspectTaskAdmission(service,target,args,{reservation=null}={}) 
   if (!task || ['cancelled','merged'].includes(task.state)) return blocked('EXECUTION_TASK_CLOSED','该任务已取消、合并或移除，请重新查询。',target)
   if (!args.sessionId && !args.sessionTaskId) {
     const current=discoverExecutionTargets(service,{taskId:target.taskId}).candidates[0]
+    if (target.sessionTaskId && args.sourceSystem && current?.sourceSystem && current.sourceSystem!==args.sourceSystem) {
+      return blocked('EXECUTION_SCOPE_CONFLICT','账本任务的执行来源与指定来源不符，请核对原历史会话和任务身份。',target)
+    }
     if (current?.sessionId!==target.sessionId || current?.sourceSystem!==target.sourceSystem || task.state!==target.state) return blocked('EXECUTION_TARGET_CHANGED','任务的执行目标或状态已变化，请重新查询后继续。',target)
   }
   const active=service.database.db.prepare(`SELECT e.*,o.method FROM executions e LEFT JOIN outbox o USING(execution_id)
@@ -200,17 +202,15 @@ export async function associateExecutionTask(service,args,resolution,{callerWork
   let target=resolution.target
   if (!target) return args
   const upsertSource=!!target.sessionId && (!target.sessionRefId || target.sourceSystem==='codex')
-  if (target.sessionId && (!target.sessionRefId || target.sourceSystem==='codex')) {
+  if (upsertSource) {
     target={...target,sessionRefId:stableId('session',target.sourceSystem,target.sessionId)}
     target.sourceKey??=`session:${target.sessionRefId}`
     resolution.target=target
   }
+  assertExecutionTargetScope(service,args,target)
   const sourceSession=upsertSource ? service.ledger.resolveSession({system:target.sourceSystem,externalId:target.sessionId,cwd:target.cwd,
     sourceKind:target.sourceSystem==='codex'?'app_server_thread':target.sourceKind??'session',durability:'durable'}) : null
-  let task=target.taskId ? service.ledger.getTask(target.taskId) : null
-  const sourceKey=target.sourceKey
-  const linked=sourceKey ? service.database.db.prepare('SELECT task_id FROM task_sources WHERE source_key=?').get(sourceKey) : null
-  if (linked) task=service.ledger.getTask(linked.task_id)
+  const task=target.taskId ? service.ledger.getTask(target.taskId) : null
   const taskCreated=!task || task.state==='completed' || args.newTask===true
   const independentTask=taskCreated && !resolution.continuing && !resolution.fork
   if (independentTask && args.workspacePath) {
@@ -232,7 +232,7 @@ export async function associateExecutionTask(service,args,resolution,{callerWork
     projectId,
     association:target,continuation:resolution.continuing?target:null,
     continuationContext:{objective:target.objective,sessionTaskId:target.sessionTaskId??null,summary:target.summary??null,messages:target.messages??[]},
-    _taskAssociation:{target,taskId:task?.taskId??null,taskState:task?.state??null,linkedTaskId:linked?.task_id??null,sourceSession,replaces:resolution.replaces}}
+    _taskAssociation:{target,taskId:task?.taskId??null,taskState:task?.state??null,sourceSession,replaces:resolution.replaces}}
 }
 
 /** Commit prepared association inside final execution admission; its caller rechecks occupancy and configuration in the same transaction. */
@@ -240,6 +240,7 @@ export function commitExecutionTask(service,args) {
   const plan=args._taskAssociation
   if (!plan) return args
   const target=plan.target
+  assertExecutionTargetScope(service,args,target)
   if (plan.sourceSession) service.ledger.commitSession(plan.sourceSession)
   const projectId=args.projectId??null
   const task=args.taskCreated ? service.ledger.createTask({objective:args.objective,parentTaskId:plan.taskId,projectId,state:'open',
@@ -248,5 +249,6 @@ export function commitExecutionTask(service,args) {
   if (target.sourceKey) service.database.db.prepare(`INSERT INTO task_sources VALUES(?,?,?,?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET
     task_id=excluded.task_id,context_version=excluded.context_version,messages_json=excluded.messages_json,updated_at=excluded.updated_at`)
     .run(target.sourceKey,task.taskId,target.sessionRefId,target.sessionTaskId??null,target.contextVersion??null,JSON.stringify(target.messages??[]),nowIso())
+  acceptExecutionTarget(service,args,{...target,taskId:task.taskId})
   return {...args,taskId:task.taskId,projectId:task.projectId,_taskAssociation:undefined}
 }

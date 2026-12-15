@@ -1171,3 +1171,24 @@ test('Codex continuation applies the latest allowlist to the effective directory
   assert.equal(result.threadId,'outside-thread')
   assert.equal(calls.at(-1).params.cwd,realpathSync(root))
 })
+
+test('DSH continuation rechecks native ownership after resolving the agent and before delivery',async t=>{
+  const {service,root}=await fixture(t)
+  const f=dshDirectoryFixture(service,root)
+  const {db}=service.database
+  const key='session:'+f.ref.sessionRefId
+  db.prepare('INSERT INTO task_sources VALUES(?,?,?,?,?,?,?)').run(key,f.task.taskId,f.ref.sessionRefId,null,null,'[]',new Date().toISOString())
+  service.context.sessionController.resolveAgent=async()=>{
+    db.prepare('DELETE FROM task_sources WHERE source_key=?').run(key)
+    return {agent:f.worker}
+  }
+  const args={taskId:f.task.taskId,objective:'Continue',mutatesWorkspace:true,requestId:'dsh-binding-change'}
+  await assert.rejects(service.executeObjective(args,{agent:f.main}),{code:'EXECUTION_TARGET_CHANGED'})
+  const replay=await service.executeObjective(args,{agent:f.main})
+  assert.equal(replay.taskSubmitted,false)
+  assert.deepEqual(f.calls,[])
+  assert.equal(db.prepare('SELECT 1 FROM task_sources WHERE source_key=?').get(key),undefined)
+  assert.equal(db.prepare('SELECT execution_state FROM executions').get().execution_state,'failed')
+  assert.equal(db.prepare("SELECT 1 FROM leases WHERE lease_state IN ('active','recovery_hold')").get(),undefined)
+  assert.equal(db.prepare('SELECT 1 FROM execution_request_claims').get(),undefined)
+})

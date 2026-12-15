@@ -28,7 +28,7 @@ export function explainExecutionResolution(result, discovery, args, config) {
     evidenceIds: (item.matchedEvidence ?? []).map(hit => hit.evidenceId) }))
   const association = discovery?.association ?? { status: 'not-run', reason: 'explicit-native-id' }
   const next = []
-  const detail = request => ({ ...request, ...(args.projectId ? { projectId: args.projectId } : {}) })
+  const detail = request => ({ ...request, ...(args.projectId == null ? {} : { projectId: args.projectId }), ...(args.sourceSystem == null ? {} : { sourceSystem: args.sourceSystem }) })
   if (result.clarificationRequired) next.push({ action: 'clarify', candidateIds: (result.candidates ?? []).map(item => item.candidateId) })
   else if (result.blocked) {
     if (coverage?.nextOffset !== null && coverage?.nextOffset !== undefined) next.push({ kind: 'search-candidates', request: {
@@ -41,11 +41,12 @@ export function explainExecutionResolution(result, discovery, args, config) {
     else if (result.waiting) next.push({ action: 'wait-for-original-execution' })
     else if (result.code === 'EXECUTION_SESSION_ARCHIVED') next.push({ action: 'restore-original-session' })
     else if (result.code?.includes('DISCOVERY') || result.code === 'EXECUTION_TARGET_NOT_FOUND') next.push({ action: 'inspect-coverage-and-refine-query', keepFilters: true })
+    else if (['EXECUTION_SCOPE_CONFLICT','EXECUTION_TARGET_CHANGED'].includes(result.code)) next.push({ action: 'verify-original-identity', code: result.code, keepFilters: true })
     else next.push({ action: 'resolve-original-target-state', code: result.code })
   }
   const stage = association.status === 'failed' || association.status === 'invalid' || result.code?.includes('ASSOCIATION') ? 'association'
     : result.clarificationRequired ? 'clarification'
-      : result.code?.includes('DISCOVERY') || result.code === 'EXECUTION_TARGET_NOT_FOUND' ? 'discovery'
+      : result.code?.includes('DISCOVERY') || ['EXECUTION_TARGET_NOT_FOUND','EXECUTION_SCOPE_CONFLICT'].includes(result.code) ? 'discovery'
         : result.blocked ? 'native-preflight' : 'resolved'
   return { ...result, discovery: { candidateCount: candidates.length, shown: summary.length,
     omitted: candidates.length - summary.length, association, candidates: summary },

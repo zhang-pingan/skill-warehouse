@@ -22,6 +22,24 @@ worker turn 成功只结束一次 Execution。Task 每个当前验收条件都�
 
 `route` 预览和 `execute` 使用同一目标发现、原生状态检查和新建策略。`taskId` 指定执行账本任务；`sessionTaskId` 指定历史目标；`sessionId` 与 `sourceSystem` 可指定尚未导入的原生会话。这些身份定位方式可省略 `query`。项目和来源筛选在分页前生效，同时提供的身份必须对应同一项工作。显式历史目标保留其原会话。
 
+历史任务的项目取自会话登记目录，账本任务的项目取自 `tasks.project_id`。历史匹配、近期补位和全范围名称核验先排除项目冲突的历史绑定，再统计、排序和分页。模型只能看到范围内的候选。各类来源的判断见[历史与记忆](history-and-knowledge.md#项目与来源范围)。
+
+按 `sessionId` 查找时，分别核对 `task_sources` 中的 `history:` 历史绑定、`session:` 原生绑定及 `task_sessions` 中的执行关联。即使原会话在分叉后只保留 `fork_source` 或 `interaction` 角色，已有历史绑定仍然有效。同一会话的多个历史任务逐项判断，允许范围内的任务参与选择。若历史绑定全部与请求项目冲突，禁止把原会话当作无主会话接管。未导入且符合项目、来源要求的原生会话仍可接管。
+
+| 发现或执行结果 | 返回码 |
+| --- | --- |
+| 确实找不到指定目标 | `EXECUTION_TARGET_NOT_FOUND` |
+| 已有身份与项目、来源冲突，或给出的多个有效 ID 相互矛盾 | `EXECUTION_SCOPE_CONFLICT` |
+| 选定后绑定、来源身份或执行关联变化 | `EXECUTION_TARGET_CHANGED` |
+| 多个合法任务需要用户选择 | `EXECUTION_TARGET_AMBIGUOUS` |
+| 候选范围不完整且无法核实唯一目标 | `EXECUTION_DISCOVERY_INCOMPLETE` |
+
+发现时分别记录绑定是否存在、来源类型、所属任务、会话与历史身份、版本及执行关联。异步预检后、准备关联时、最终受理事务内、领取 Outbox 及交给原生适配器前重新读取并比对。DSH 续接在准备目录和提交输入时复核。已有绑定删除、改绑、来源被替换或其他请求新建绑定时，仍指向原任务的 executor 不能替代原绑定。只有当前请求核对成功并在事务中按计划写入关联，才能更新预期状态。分叉或新建返回的子会话也要核对，分叉后继续检查原来源。
+
+首次受理前拒绝不增加 Task、Execution、Outbox 或错误关联，保留原绑定，不换 worker 或会话。若已确认 `thread/resume` 后发现变化，保留控制操作和审计，停止后续分叉或正文提交。尚无实际任务 Execution 时，请求进入 `interrupted`，释放派发所有权及准备租约，保留目标占用等待对账。若实际操作已领取且确认未交付，则记录失败、释放租约并关闭请求。相同请求 ID 仅读取已受理结果，不重发。
+
+Task 属于项目 A、原生 worker 当前目录为 B 时，明确选择 A 的账本任务仍可在原会话续接。项目条件校验 Task 归属，实际目录和 `allowedWorkspaceRoots` 分别校验本次执行位置与允许范围；不因目录变化重分项目。未指定项目时保留既有续接行为。
+
 只有明确的 `taskId` 和 `sessionTaskId` 豁免候选范围完整性检查。`sessionId` 可能包含多个历史任务，不能唯一确定任务：完整首页有多个候选时要求澄清；截断首页、非首页及越界页均阻断续接，原生会话兜底不豁免该检查。完整首页只有一个历史任务，或原生会话尚未导入历史时，仍可用 `sessionId` 与 `sourceSystem` 正常定位并沿用原会话。
 
 `coverage.truncated` 表示当前页之后仍有候选；`coverage.candidateRangeComplete` 仅在 `offset: 0` 且候选未截断时为 `true`，不表示历史来源均已处理完成。非首页文本查询只帮助定位目标，不包含此前候选，即使是末页或模型置信度很高，也不能自动续接。请核对候选与来源原文，确认后指定 `taskId` 或 `sessionTaskId` 执行。非首页未找到合适候选也不会自动创建替代 worker。没有更多候选或补充来源页时，`coverage.nextOffset` 为 `null`，不再生成下一页请求。目标不明确时仍可返回澄清候选。`intent: "continue"` 找不到目标时阻塞；`intent: "new"` 说明是新目标，但不会自行覆盖已经匹配到的原会话。
@@ -30,7 +48,7 @@ worker turn 成功只结束一次 Execution。Task 每个当前验收条件都�
 
 候选的 `sources` 记录账本、历史任务和原生会话的实际来源，`entry.reason` 说明明确 ID、文本匹配或近期补位等入围原因。`objectiveSimilarity` 是目标文本相似度，`relevance` 保留历史检索排名，`associationConfidence` 是模型实际运行后的关联置信度，三者分别保留。模型未运行时返回 `association.status: "not-run"` 和原因，不伪造模型评分。模型关联的候选视图保留身份、目标、匹配说明和有限原文；执行目录及 worker 设置留在业务候选中供后续预检，不进入目标关联请求。请求和响应经原生分析会话记录，可重建模型输入。
 
-`route` 和 `execute` 在阻断或澄清时返回有界的 `discovery` 摘要及 `decision`。候选未达续接门槛、分页覆盖不足或模型关联失败时，保留当前实际发现的候选身份、匹配与缺失词、独立分值及来源读取标识。`coverage.lanes` 分开说明账本、真实匹配、近期补位及未归属原文的分页；`decision.next` 只给出已有 ID 和受支持参数的读取或补查请求，等待、恢复及模型故障另行说明。候选翻页请求统一使用只读 `action: "route"`，保留 `query`、可选的 `queryWeights`、`objective`、项目、来源、`limit`、`intent`、`sessionAction` 和任务或会话 ID 筛选，并将返回的 `nextOffset` 用作 `offset`；不传递请求 ID、worker、目录、模型或其他执行设置。省略 `queryWeights` 时维持等权查询。关联失败停止派发，不把失败当成不兼容或无候选。说明不会跳过名称唯一性、歧义、原生状态及权限检查。
+`route` 和 `execute` 在阻断或澄清时返回有界的 `discovery` 摘要及 `decision`。候选未达续接门槛、分页覆盖不足或模型关联失败时，保留当前实际发现的候选身份、匹配与缺失词、独立分值及来源读取标识。`coverage.lanes` 分开说明账本、真实匹配、近期补位及未归属原文的分页；`decision.next` 的 `read-source`、`read-task` 与候选补查保留已指定的项目及来源，只给出已有 ID 和受支持参数的请求，等待、恢复及模型故障另行说明。候选翻页请求统一使用只读 `action: "route"`，保留 `query`、可选的 `queryWeights`、`objective`、项目、来源、`limit`、`intent`、`sessionAction` 和任务或会话 ID 筛选，并将返回的 `nextOffset` 用作 `offset`；不传递请求 ID、worker、目录、模型或其他执行设置。省略 `queryWeights` 时维持等权查询。关联失败停止派发，不把失败当成不兼容或无候选。说明不会跳过名称唯一性、歧义、原生状态及权限检查。
 
 当请求点出两个带引号的任务名称且没有指定任务或会话 ID 时，语义关联模型会同时判断用户是否已作出选择。用户把两项列为备选时，`route` 和 `execute` 按提及顺序列出两个选项。每项必须在本次筛选后的候选中有唯一兼容匹配，依据任务标题或目标核验。澄清可以低于自动续接阈值，并保留候选覆盖状态。已选定一项时按自动续接规则处理。要求两项都执行时，工具返回两个任务 ID，可用各自的 ID 分别提交。候选核验失败会要求补查并指定任务。澄清、两项请求及核验失败均不会派发 worker。
 

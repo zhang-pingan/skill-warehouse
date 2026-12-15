@@ -38,9 +38,12 @@ export class OutboxDispatcher {
       const adapter=this.adapter
       const dispatch=service && item.method==='turn/start'
         ? {executionId:item.execution_id,outboxId:item.outbox_id,inboxIds:new Set()} : null
-      let received=false,result=null
+      let handedOff=false,received=false,result=null
       try {
-        const start=()=>adapter.request(item.method,item.params,{dispatch})
+        const start=()=>{
+          handedOff=true
+          return adapter.request(item.method,item.params,{dispatch})
+        }
         result = await (authorize ? startAuthorized(this.ledger.database,authorize(),start) : start())
         received=true
         const {threadId,turnId}=receiptFor(item,result)
@@ -77,6 +80,7 @@ export class OutboxDispatcher {
           if (lease && !uncertain && execution.execution_state==='failed') this.ledger.releaseLease(lease.lease_id,'quiescent')
           if (uncertain && ['running','waiting_approval','waiting_user'].includes(execution.execution_state)) this.ledger.transitionExecution(item.execution_id,'reconciling',{expectedState:execution.execution_state})
         })
+        if (!handedOff && !uncertain && ['EXECUTION_TARGET_CHANGED','EXECUTION_SCOPE_CONFLICT'].includes(error.code)) throw error
         const state=uncertain?'uncertain':'failed'
         summary[state] += 1
         summary.outcomes.push({ outboxId: item.outbox_id, executionId: item.execution_id, state, error: error.message })

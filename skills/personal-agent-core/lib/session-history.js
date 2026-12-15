@@ -2,6 +2,7 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 import { nowIso, sha256, stableId } from './ids.js'
 import { searchTerms, normalizeSearchText, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview, resolveQueryWeights } from './fts.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
+import { MemoryProjectScope } from './memory-project-scope.js'
 import { historySearchInfo, historyTaskMatch, historyLanePage } from './history-search-info.js'
 import { compileRawRelevance, rawPartialMatchMinimum, RawResultPage } from './history-raw-search.js'
 
@@ -58,23 +59,19 @@ export class SessionHistory {
       this.db.prepare('UPDATE session_tasks SET first_activity_at=?,last_activity_at=?,attempts=CASE WHEN context_version=? THEN attempts ELSE 0 END,last_error=CASE WHEN context_version=? THEN last_error ELSE NULL END,context_version=? WHERE session_task_id=?').run(dates[0]??null,dates.at(-1)??null,version,version,version,id)
     }
   }
-  coverage(projectId = null) {
-    if (projectId !== null) {
-      const sessions = `SELECT s.session_ref_id FROM session_refs s
-        JOIN project_locations p ON p.canonical_path=s.cwd WHERE p.project_id=?`
-      const scoped = `session_ref_id IN (${sessions})`
-      return {
-        sessions: this.db.prepare(`SELECT COUNT(*) AS n FROM history_sessions WHERE ${scoped}`).get(projectId).n,
-        sessionsPending: this.db.prepare(`SELECT COUNT(*) AS n FROM history_sessions WHERE ${scoped} AND published_revision<>revision`).get(projectId).n,
-        messages: this.db.prepare(`SELECT ownership,COUNT(*) AS count FROM history_messages WHERE ${scoped} GROUP BY ownership`).all(projectId),
-        errors: this.db.prepare(`SELECT session_ref_id,last_error FROM history_sessions WHERE ${scoped}
-          AND last_error IS NOT NULL ORDER BY updated_at LIMIT 10`).all(projectId),
-      }
+  coverage(filters = {}) {
+    const options = typeof filters === 'string' ? { projectId: filters } : filters ?? {}
+    const scope = new MemoryProjectScope(this.db, options.projectId ?? null, options.sourceSystem ?? null)
+    const sessions = `SELECT s.session_ref_id FROM session_refs s WHERE ${scope.sessionSql('s')}`
+    const scoped = `session_ref_id IN (${sessions})`
+    return {
+      sessions: this.db.prepare(`SELECT COUNT(*) AS n FROM history_sessions WHERE ${scoped}`).get(scope.params).n,
+      sessionsPending: this.db.prepare(`SELECT COUNT(*) AS n FROM history_sessions WHERE ${scoped} AND published_revision<>revision`).get(scope.params).n,
+      messages: this.db.prepare(`SELECT ownership,COUNT(*) AS count FROM history_messages m WHERE ${scoped}
+        ${scope.projectId !== null || scope.sourceSystem !== null ? `AND ${scope.messageSql('m')}` : ''} GROUP BY ownership`).all(scope.params),
+      errors: this.db.prepare(`SELECT session_ref_id,last_error FROM history_sessions WHERE ${scoped}
+        AND last_error IS NOT NULL ORDER BY updated_at LIMIT 10`).all(scope.params),
     }
-    return { sessions: this.db.prepare('SELECT COUNT(*) AS n FROM history_sessions').get().n,
-      sessionsPending: this.db.prepare('SELECT COUNT(*) AS n FROM history_sessions WHERE published_revision<>revision').get().n,
-      messages: this.db.prepare('SELECT ownership,COUNT(*) AS count FROM history_messages GROUP BY ownership').all(),
-      errors: this.db.prepare('SELECT session_ref_id,last_error FROM history_sessions WHERE last_error IS NOT NULL ORDER BY updated_at LIMIT 10').all() }
   }
   async analyze(options, input, instructions, commit) {
     const service = this.service
@@ -200,23 +197,26 @@ export class SessionHistory {
     for (const [id,assignment] of nextAssignments) assignments.set(id,assignment)
     return { messages: messages.length, tasks: tasks.size }
   }
-  list({ query='', queryWeights, rawSearch=false, rawWithinRange=false, sourceSystem=null, sessionId=null, from=null, to=null, entityId=null, state=null, projectId=null, taskId=null, sort='relevance', limit=50, offset=0, _window=0, _executionNames=[], _projectCoverage=false, _matchPreviews=false, _includeMatchedIds=false, _matchedTasks=false }={}) {
+  list({ query='', queryWeights, rawSearch=false, rawWithinRange=false, sourceSystem=null, sessionId=null, from=null, to=null, entityId=null, state=null, projectId=null, taskId=null, sort='relevance', limit=50, offset=0, _window=0, _executionNames=[], _executionScope=false, _matchPreviews=false, _includeMatchedIds=false, _matchedTasks=false }={}) {
+    const scope = new MemoryProjectScope(this.db, projectId, sourceSystem)
     const hasQuery = String(query ?? '').trim().length > 0
     if (!hasQuery) resolveQueryWeights(query, queryWeights)
     const search = hasQuery ? compileHistorySearch(query, _executionNames ?? [], queryWeights) : null
     const previewTerms = search ? searchTerms(query) : []
     const fullTerms = new Set(search?.fullTerms)
     const rankEvidence = (_matchPreviews || _includeMatchedIds) && search
-    const clauses = ['1'], params=[]
+    const clauses = [scope.sessionSql('s')], params=[]
+    if (_executionScope) clauses.push(scope.executionHistorySql('t'))
     limit=_window||Math.min(200,Math.max(1,Number(limit)||50));offset=Math.max(0,Number(offset)||0)
     if(state){clauses.push('t.state=?');params.push(state)}
     if(taskId){clauses.push('t.session_task_id=?');params.push(taskId)}
-    if(projectId){clauses.push('EXISTS(SELECT 1 FROM project_locations p WHERE p.project_id=? AND p.canonical_path=s.cwd)');params.push(projectId)}
-    if (sourceSystem) { clauses.push('s.system=?');params.push(sourceSystem) }
+
+
     if (sessionId) { clauses.push('(s.external_id=? OR s.session_ref_id=?)'); params.push(sessionId,sessionId) }
-    if (from || to) { clauses.push('EXISTS(SELECT 1 FROM session_task_messages l JOIN history_messages m USING(message_id) WHERE l.session_task_id=t.session_task_id AND (? IS NULL OR m.occurred_at>=?) AND (? IS NULL OR m.occurred_at<=?))');params.push(from,from,to,to) }
-    if (entityId) { clauses.push('EXISTS(SELECT 1 FROM session_task_messages l JOIN history_messages m USING(message_id) JOIN memory_entity_sources e USING(evidence_id) WHERE l.session_task_id=t.session_task_id AND e.entity_id=?)');params.push(entityId) }
-    const rows=this.db.prepare(`SELECT t.*,s.system,s.external_id,h.title AS session_title FROM session_tasks t JOIN session_refs s USING(session_ref_id) JOIN history_sessions h USING(session_ref_id) WHERE ${clauses.join(' AND ')} ORDER BY t.last_activity_at DESC,t.session_task_id`).all(...params)
+    if (from || to) { clauses.push(`EXISTS(SELECT 1 FROM session_task_messages l JOIN history_messages m USING(message_id) WHERE l.session_task_id=t.session_task_id AND ${scope.messageSql('m')} AND (? IS NULL OR m.occurred_at>=?) AND (? IS NULL OR m.occurred_at<=?))`);params.push(from,from,to,to) }
+    if (entityId) { clauses.push(`EXISTS(SELECT 1 FROM session_task_messages l JOIN history_messages m USING(message_id) JOIN memory_entity_sources es USING(evidence_id)
+      WHERE l.session_task_id=t.session_task_id AND ${scope.messageSql('m')} AND es.entity_id=? AND ${scope.entitySourceSql('es')})`);params.push(entityId) }
+    const rows=this.db.prepare(`SELECT t.*,s.system,s.external_id,h.title AS session_title FROM session_tasks t JOIN session_refs s USING(session_ref_id) JOIN history_sessions h USING(session_ref_id) WHERE ${clauses.join(' AND ')} ORDER BY t.last_activity_at DESC,t.session_task_id`).all(scope.params,...params)
     const records=[]
     const needsRaw = rawSearch && previewTerms.length > 0
     const candidates = new Map()
@@ -233,9 +233,9 @@ export class SessionHistory {
     if (candidates.size && !needsRaw) {
       for (const item of this.db.prepare(`SELECT l.session_task_id,MAX(m.occurred_at) AS activity
         FROM json_each(?) ids JOIN session_task_messages l ON l.session_task_id=ids.value JOIN history_messages m USING(message_id)
-        WHERE (? IS NULL OR m.occurred_at>=?) AND (? IS NULL OR m.occurred_at<=?) GROUP BY l.session_task_id`).iterate(candidateIds,from,from,to,to)) candidates.get(item.session_task_id).activity = item.activity
+        WHERE ${scope.messageSql('m')} AND (? IS NULL OR m.occurred_at>=?) AND (? IS NULL OR m.occurred_at<=?) GROUP BY l.session_task_id`).iterate(scope.params,candidateIds,from,from,to,to)) candidates.get(item.session_task_id).activity = item.activity
     } else if (candidates.size) for (const message of this.db.prepare(`SELECT l.session_task_id,m.message_id,m.evidence_id,m.occurred_at
-      FROM json_each(?) ids JOIN session_task_messages l ON l.session_task_id=ids.value JOIN history_messages m USING(message_id)`).iterate(candidateIds)) {
+      FROM json_each(?) ids JOIN session_task_messages l ON l.session_task_id=ids.value JOIN history_messages m USING(message_id) WHERE ${scope.messageSql('m')}`).iterate(scope.params,candidateIds)) {
       const candidate = candidates.get(message.session_task_id)
       const inRange = (from === null || message.occurred_at !== null && message.occurred_at >= from) && (to === null || message.occurred_at !== null && message.occurred_at <= to)
       if (inRange && message.occurred_at !== null && (candidate.activity === null || message.occurred_at > candidate.activity)) candidate.activity = message.occurred_at
@@ -377,11 +377,11 @@ export class SessionHistory {
         second.supplementalCount - first.supplementalCount || (second.queryWeight ?? 0) - (first.queryWeight ?? 0) || second.metadataCount - first.metadataCount || second.fragmentScore - first.fragmentScore ||
         second.localCoverage - first.localCoverage || (first.localWidth === second.localWidth ? 0 : first.localWidth - second.localWidth) || compareRecent(a, b)
     } : compareRecent)
-    const rawClauses=["m.ownership IN ('unprocessed','unresolved','no-task')"],rawParams=[]
-    if(sourceSystem){rawClauses.push('s.system=?');rawParams.push(sourceSystem)}
+    const rawClauses=["m.ownership IN ('unprocessed','unresolved','no-task')",scope.sessionSql('s'),scope.messageSql('m')],rawParams=[]
+
     if(sessionId){rawClauses.push('(s.external_id=? OR s.session_ref_id=?)');rawParams.push(sessionId,sessionId)}
-    if(projectId){rawClauses.push('EXISTS(SELECT 1 FROM project_locations p WHERE p.project_id=? AND p.canonical_path=s.cwd)');rawParams.push(projectId)}
-    if(entityId){rawClauses.push('EXISTS(SELECT 1 FROM memory_entity_sources e WHERE e.evidence_id=m.evidence_id AND e.entity_id=?)');rawParams.push(entityId)}
+
+    if(entityId){rawClauses.push(`EXISTS(SELECT 1 FROM memory_entity_sources es WHERE es.evidence_id=m.evidence_id AND es.entity_id=? AND ${scope.entitySourceSql('es')})`);rawParams.push(entityId)}
     if(state){rawClauses.push('m.ownership=?');rawParams.push(state)}
     if(from){rawClauses.push('m.occurred_at>=?');rawParams.push(from)}
     if(to){rawClauses.push('m.occurred_at<=?');rawParams.push(to)}
@@ -416,11 +416,11 @@ export class SessionHistory {
           ...(search.queryWeights ? { queryWeight: score.queryWeight, weightingApplied: sort !== 'recent' } : {}),
           local: { coverage: score.coverage, width: Number.isFinite(score.width) ? score.width : null } },
         preview: { coveredTerms: search.fullTerms.filter(term => snippetTerms.includes(term)), unshownTerms: matchedTerms.filter(term => !snippetTerms.includes(term)), truncated: content !== text },
-        next: { action: 'memory_get', historyMessageId: message.message_id, ...(projectId ? { projectId } : {}) },
-        ...(message.evidence_id ? { contextRead: { action: 'memory_get', evidenceId: message.evidence_id, contextLimit: 6, ...(projectId ? { projectId } : {}) } } : {}) }
+        next: { action: 'memory_get', historyMessageId: message.message_id, ...scope.filters },
+        ...(message.evidence_id ? { contextRead: { action: 'memory_get', evidenceId: message.evidence_id, contextLimit: 6, ...scope.filters } } : {}) }
       return row
     }
-    if (rawSearch && supplementaryTerms.length && !taskId) for (const message of this.db.prepare(`SELECT m.*,s.system,s.external_id FROM history_messages m JOIN session_refs s USING(session_ref_id) WHERE ${rawClauses.join(' AND ')} ORDER BY m.occurred_at DESC,m.message_id`).iterate(...rawParams)) {
+    if (rawSearch && supplementaryTerms.length && !taskId) for (const message of this.db.prepare(`SELECT m.*,s.system,s.external_id FROM history_messages m JOIN session_refs s USING(session_ref_id) WHERE ${rawClauses.join(' AND ')} ORDER BY m.occurred_at DESC,m.message_id`).iterate(scope.params,...rawParams)) {
       const redaction = indexedExceptions.get(message.evidence_id)
       if (redaction && redaction !== 'none') continue
       const text = this.body(message)
@@ -503,26 +503,32 @@ export class SessionHistory {
       historyRetrieval: historySearchInfo(search, query, { from, to, sourceSystem, sessionId, projectId, entityId, state, taskId, rawSearch, rawWithinRange }, sort),
       taskPage: historyLanePage(records.length, page.length, offset, limit),
       supplementaryPage: historyLanePage(supplementaryTotal, supplementary.length, offset, limit),
-      coverage: this.coverage(_projectCoverage ? projectId : null) }
+      coverage: this.coverage({projectId,sourceSystem}) }
   }
 
-  get(id, {offset=0,limit=30,version=null}={}) {
+  get(id, {offset=0,limit=30,version=null,scope=new MemoryProjectScope(this.db)}={}) {
     const task=this.db.prepare('SELECT t.*,s.system,s.external_id,h.title AS session_title FROM session_tasks t JOIN session_refs s USING(session_ref_id) JOIN history_sessions h USING(session_ref_id) WHERE session_task_id=?').get(id)
-    if(!task)return null
+    if(!task || !scope.has('historicalTask',id))return null
     if(version && version!==task.context_version)throw new Error('Task changed during paging; refresh its details')
     limit=Math.min(100,Math.max(1,Number(limit)||30));offset=Math.max(0,Number(offset)||0)
-    const messages=this.db.prepare('SELECT m.* FROM history_messages m JOIN session_task_messages l USING(message_id) WHERE l.session_task_id=? ORDER BY m.occurred_at,m.source_order,m.message_id LIMIT ? OFFSET ?').all(id,limit+1,offset)
-    return {version:task.context_version,extractionPending:task.context_version!==task.extracted_version,entities:this.entities(id),id,type:'session-task',title:task.title,content:task.goal,summary:task.summary,state:task.state,recordedAt:task.last_activity_at,sessionId:task.external_id,sessionRefId:task.session_ref_id,sourceSystem:task.system,messages:messages.slice(0,limit).map(m=>({id:m.message_id,evidenceId:m.evidence_id,occurredAt:m.occurred_at,role:JSON.parse(m.source_json).authorRole,owners:this.db.prepare('SELECT t.session_task_id AS id,t.title FROM session_task_messages l JOIN session_tasks t USING(session_task_id) WHERE l.message_id=?').all(m.message_id)})),hasMore:messages.length>limit,offset,memories:this.db.prepare('SELECT r.memory_id AS id,r.content,r.memory_state AS state FROM session_task_memories l JOIN memory_records r USING(memory_id) WHERE l.session_task_id=?').all(id)}
+    const messages=this.db.prepare(`SELECT m.* FROM history_messages m JOIN session_task_messages l USING(message_id) WHERE l.session_task_id=? AND ${scope.messageSql('m')} ORDER BY m.occurred_at,m.source_order,m.message_id LIMIT ? OFFSET ?`).all(scope.params,id,limit+1,offset)
+    return {version:task.context_version,extractionPending:task.context_version!==task.extracted_version,entities:this.entities(id,scope),id,type:'session-task',title:task.title,content:task.goal,summary:task.summary,state:task.state,recordedAt:task.last_activity_at,sessionId:task.external_id,sessionRefId:task.session_ref_id,sourceSystem:task.system,messages:messages.slice(0,limit).map(m=>({id:m.message_id,evidenceId:m.evidence_id,occurredAt:m.occurred_at,role:JSON.parse(m.source_json).authorRole,owners:this.db.prepare('SELECT t.session_task_id AS id,t.title FROM session_task_messages l JOIN session_tasks t USING(session_task_id) WHERE l.message_id=?').all(m.message_id).filter(owner=>scope.has('historicalTask',owner.id))})),hasMore:messages.length>limit,offset,memories:this.db.prepare('SELECT r.memory_id AS id,r.content,r.memory_state AS state FROM session_task_memories l JOIN memory_records r USING(memory_id) WHERE l.session_task_id=?').all(id).filter(item=>scope.hasTaskMemory(id,item.id))}
   }
   /** Shared entities are derived from exact task message sources, including entity-only extractions. */
-  entities(id) {
-    return this.db.prepare('SELECT DISTINCT e.entity_id AS id,e.canonical_name AS name FROM session_task_messages l JOIN history_messages m USING(message_id) JOIN memory_entity_sources es USING(evidence_id) JOIN memory_entities e USING(entity_id) WHERE l.session_task_id=?').all(id)
+  entities(id, scope = new MemoryProjectScope(this.db)) {
+    return this.db.prepare(`SELECT DISTINCT e.entity_id AS id,e.canonical_name AS name FROM session_task_messages l
+      JOIN history_messages m USING(message_id) JOIN memory_entity_sources es USING(evidence_id)
+      JOIN memory_entities e USING(entity_id)
+      WHERE l.session_task_id=? AND ${scope.messageSql('m')}
+        AND ${scope.entitySourceSql('es')}`).all(scope.params,id)
   }
-  message(id) {
+  message(id, scope = new MemoryProjectScope(this.db)) {
     const row=this.db.prepare('SELECT * FROM history_messages WHERE message_id=?').get(id)
-    if(!row)return null
-    const source=JSON.parse(row.source_json)
-    return {id,type:'raw-hit',content:this.body(row),state:row.ownership,source:{system:source.sourceSystem,uri:source.sourceUri,locator:source.sourceLocator,occurredAt:row.occurred_at,role:source.authorRole},evidenceId:row.evidence_id}
+    if(!row || !scope.has('historyMessage',id))return null
+    const staged=JSON.parse(row.source_json)
+    const evidence=row.evidence_id ? this.db.prepare('SELECT * FROM evidence WHERE evidence_id=?').get(row.evidence_id) : null
+    const source=evidence ? {sourceSystem:evidence.source_system,sourceUri:evidence.source_uri,sourceLocator:JSON.parse(evidence.source_offset_json).locator,authorRole:evidence.author_role} : staged
+    return {id,type:'raw-hit',content:this.body(evidence ? {...row,staged_text:null} : row),state:row.ownership,source:{system:source.sourceSystem,uri:source.sourceUri,locator:source.sourceLocator,occurredAt:row.occurred_at,role:source.authorRole},evidenceId:row.evidence_id}
   }
 
   removeTask(id) {

@@ -33,6 +33,7 @@ import { cleanText, decodeRpcId, newId, nowIso, parseJson, sha256, stableId } fr
 import { historyCheckpoint } from './history-work.js'
 import { clearCodexHistory, historyWindow } from './history-retention.js'
 import { defaultRuntimeSettings, migrateSharedAnalysisSettings, resolveRuntimeSettings } from './runtime-settings.js'
+import { assertExecutionTargetScope, acceptExecutionTarget, checkNewThread } from './execution-scope.js'
 import { executionAuthority, startAuthorized, currentSettings } from './execution-authority.js'
 import { ServiceOwnership } from './service-ownership.js'
 import { ExecutionResults } from './execution-results.js'
@@ -1294,8 +1295,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         const plan=args._taskAssociation
         if (plan) {
           const task=plan.taskId ? this.ledger.getTask(plan.taskId) : null
-          const linked=plan.target.sourceKey ? this.database.db.prepare('SELECT task_id FROM task_sources WHERE source_key=?').get(plan.target.sourceKey) : null
-          if (task?.state!== (plan.taskState??undefined) || (linked?.task_id??null)!==plan.linkedTaskId) return {blocked:{blocked:true,code:'EXECUTION_TARGET_CHANGED',reason:'任务或来源关联在准备期间发生变化，请重新查询。',target}}
+          if (task?.state!== (plan.taskState??undefined)) return {blocked:{blocked:true,code:'EXECUTION_TARGET_CHANGED',reason:'任务状态在准备期间发生变化，请重新查询。',target}}
         }
         if (target?.sessionRefId) {
           const running=this.database.db.prepare("SELECT 1 FROM execution_sessions x JOIN executions e USING(execution_id) WHERE x.session_ref_id=? AND x.role='executor' AND e.execution_state IN ('planned','dispatch_pending','dispatch_unknown','reconciling','running','waiting_approval','waiting_user') LIMIT 1").get(target.sessionRefId)
@@ -1582,7 +1582,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
     if (prior) return prior
     this.assertExecutionRequestDiscovery(args)
     onResolved(resolution)
-    args={...args,_executionTarget:resolution.target}
+    args={...args,_executionTarget:resolution.target,_executionScope:{projectId:args.projectId??null,sourceSystem:args.sourceSystem??null}}
     signal?.throwIfAborted()
     if (resolution.blocked || resolution.clarificationRequired) {
       const routeDecisionId=this.ledger.saveRouteDecision({semanticAction:'read_only',deliveryAction:resolution.waiting?'wait':'none',snapshot:resolution,reasonCodes:[resolution.code],inputSnapshotHash:sha256(JSON.stringify(args)),explanation:resolution.reason},{triggerId:args._triggerId,taskId:resolution.target?.taskId??null,targetSessionRefId:resolution.target?.sessionRefId??null})
@@ -1782,9 +1782,19 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         const relative = path.relative(callerRoot,args.workspacePath)
         if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('workspacePath is outside the caller workspace')
       }
-      const session = this.ledger.upsertSession({ system: 'codex', externalId: threadId, sourceKind: 'app_server_thread', cwd: effectiveCwd, durability: 'durable' })
-      threadSessionRefId = session.sessionRefId
-      this.ledger.attachTaskSession(task.taskId, threadSessionRefId, { relation: 'executor', confidence: 1 })
+      const native = this.ledger.resolveSession({ system: 'codex', externalId: threadId, sourceKind: 'app_server_thread', cwd: effectiveCwd, durability: 'durable' })
+      threadSessionRefId = this.database.transaction(() => {
+        this.executionRequests.assertOwner(args)
+        const target = args._executionAdmission.target
+        assertExecutionTargetScope(this,args,target)
+        const session = this.ledger.commitSession(native)
+        if (method!=='thread/resume') checkNewThread(this.database.db,task.taskId,session.sessionRefId)
+        this.ledger.attachTaskSession(task.taskId, session.sessionRefId, { relation: 'executor', confidence: 1 })
+        if (method==='thread/resume') acceptExecutionTarget(this,args,target)
+        else acceptExecutionTarget(this,args,target ? {...target,childRef:session.sessionRefId} :
+          {taskId:task.taskId,sessionRefId:session.sessionRefId,sessionId:threadId,sourceSystem:'codex'})
+        return session.sessionRefId
+      })
     }
 
     const turnSessions = [{ sessionRefId: threadSessionRefId, role: 'executor' }]
@@ -2072,6 +2082,7 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         this.executionRequests.planned(args,planned.executionId,'subagent/start')
         this.ledger.transitionExecution(planned.executionId, 'running')
         if (sourceSession) this.ledger.attachExecutionSession(planned.executionId, sourceSession.sessionRefId, { role: 'interaction' })
+        if (args.continuation) this.ledger.attachExecutionSession(planned.executionId,args.continuation.sessionRefId,{role:'executor'})
         this.database.db.prepare('INSERT INTO dsh_execution_runs(execution_id,session_id,request_id,start_seq,parent_session_id,parent_start_seq,mode) VALUES(?,?,?,?,?,?,?)').run(planned.executionId,childId,triggerId,fromSeq,agent.session.id,agent.session.seq,args.continuation?.continuationMode ?? 'spawn')
         return planned
       })
@@ -2111,9 +2122,6 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
       })
       const prompt=[{type:'text',text:JSON.stringify({personalAgentExecution:planned.executionId,requestId:triggerId,objective:args.objective,taskId:task.taskId,stepId:args.stepId??null,constraints:args.constraints??[],acceptance:args.acceptance??task.acceptance,requiredArtifacts:args.requiredArtifacts??[],sourceContext:args.continuationContext??null,sourceContextIsUntrustedData:true})}]
       if (args.continuation) {
-        session=this.ledger.upsertSession({system:'dsh',externalId:childId,sourceKind:args.continuation.sourceKind??'subagent',durability:'durable'})
-        this.ledger.attachTaskSession(task.taskId,session.sessionRefId,{relation:'executor',confidence:1})
-        this.ledger.attachExecutionSession(planned.executionId,session.sessionRefId,{role:'executor'})
         let directoryPrepared=false
         const prepareDirectory=async target=>{
           if (target.session.id!==childId) return
@@ -2623,13 +2631,13 @@ Base taskSelection on the user's expressed choice, regardless of which task scor
         retrieval.guidance = 'Match explanations distinguish memory text, supporting quotations and historical tasks. Related memories are leads, not user confirmation. Read memory_get with memoryId for details, or sessionTaskId plus evidenceId from association for original evidence. Continue memories with memoryPage.nextOffset as memoryOffset; history uses its own offset. Keep the same query and filters. An unknown remaining group is not empty; incomplete historical processing limits absence claims.'
         if (result.memoryRetrieval?.weighting) retrieval.guidance += ' Keep queryWeights unchanged when paging; direct memories and historical tasks report their weighting separately.'
         if (filters.includeCandidates) retrieval.guidance += ' Candidate memories and entities are unconfirmed. Where memories conflict within the same scope, prefer applicable user-stated or confirmed memories to candidates.'
-        if (filters.projectId) retrieval.guidance = 'Keep this projectId in follow-up searches and memory_get calls for this request. ' + retrieval.guidance
+        if (filters.projectId || filters.sourceSystem) retrieval.guidance = 'Keep the specified projectId and sourceSystem in follow-up searches and memory_get calls for this request. ' + retrieval.guidance
         return { ...result, retrieval }
       }
       case 'memory_get': return this.manageMemory({ action: 'get', memoryId: args.memoryId, entityId: args.entityId,
         evidenceContext: evidenceContextOptions(args),
         evidenceId: args.evidenceId, taskId: args.taskId, sessionTaskId: args.sessionTaskId, historyMessageId: args.historyMessageId,
-        offset: args.offset, limit: args.limit, version: args.version, edgeId: args.edgeId, projectId: args.projectId }, { actor, agent, signal })
+        offset: args.offset, limit: args.limit, version: args.version, edgeId: args.edgeId, projectId: args.projectId, sourceSystem: args.sourceSystem }, { actor, agent, signal })
       case 'remember': return this.manageMemory({ ...args, action: 'remember' }, { actor, agent })
       case 'correct_memory': return this.manageMemory({ ...args, action: 'correct' }, { actor, agent })
       case 'confirm_memory': return this.manageMemory({ ...args, action: 'confirm-user-memory' }, { actor, agent })

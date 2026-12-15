@@ -845,6 +845,7 @@ window.__ModuleLoader__.load({
       historyCoverage: "待归属会话",
       memoryProcess: "过程与结果",
       memoryManagement: "管理",
+      memoryScopedEditHint: "修改共享字段前，请先清除项目和来源筛选。",
       historyMessages: "原始对话与来源",
       extractionRecent: "失败与中断记录",
       extractionLastCancelled: "本轮提炼已取消",
@@ -1099,6 +1100,7 @@ window.__ModuleLoader__.load({
       historyCoverage: "Sessions awaiting assignment",
       memoryProcess: "Process and results",
       memoryManagement: "Manage",
+      memoryScopedEditHint: "Clear project and source filters before editing shared fields.",
       historyMessages: "Original dialogue and sources",
       extractionRecent: "Failed and interrupted runs",
       extractionLastCancelled: "Extraction was cancelled",
@@ -2411,7 +2413,7 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
         const key = { 'raw-hit':'historyMessageId', 'session-task':'sessionTaskId', memory: 'memoryId', entity: 'entityId', experience: 'evidenceId', task: 'taskId', relation: 'edgeId' }[record.type];
         if (!key) {setDetailLoading(false);return;}
         try {
-          const value = await requestMemory('GET', { [key]: record.id }, undefined, controller.signal);
+          const value = await requestMemory('GET', { [key]: record.id, projectId: appliedFilters.current.projectId, sourceSystem: appliedFilters.current.sourceSystem }, undefined, controller.signal);
           if (controller.signal.aborted) return;
           setDetail(value || record);
           const source = value?.task || value;
@@ -2462,8 +2464,9 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
       };
       const object = detail?.task || detail;
       const kind = selected?.type;
-      const input = (label, value, onChange, type = 'text') => h('label', { className: 'pac-memory-field' }, t(label), h('input', { className: 'pac-memory-edit-input', type, step: type === 'datetime-local' ? '0.001' : undefined, value, disabled: busy, onChange: event => onChange(event.currentTarget.value) }));
-      const button = (label, action, primary = false, title) => h(Button, { size: 'sm', variant: primary ? 'primary' : 'outline', type: 'button', className: label === 'memoryDelete' ? 'pac-memory-danger' : undefined, disabled: busy, onClick: action, title }, t(label));
+      const readOnlyDetail = !!(appliedFilters.current.projectId || appliedFilters.current.sourceSystem) && ['memory','entity','experience'].includes(kind);
+      const input = (label, value, onChange, type = 'text', readOnly = false) => h('label', { className: 'pac-memory-field' }, t(label), h('input', { className: 'pac-memory-edit-input', type, step: type === 'datetime-local' ? '0.001' : undefined, value, disabled: busy || readOnly, onChange: event => onChange(event.currentTarget.value) }));
+      const button = (label, action, primary = false, title) => h(Button, { size: 'sm', variant: primary ? 'primary' : 'outline', type: 'button', className: label === 'memoryDelete' ? 'pac-memory-danger' : undefined, disabled: busy || label === 'memorySave' && readOnlyDetail, onClick: action, title }, t(label));
       const saveEntity = () => {
         const values = Object.fromEntries(attributes.filter(row => row.name.trim()).map(row => {
           let value = row.value;
@@ -2575,23 +2578,24 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
           !detail || detail.id!==selected?.id && detail.task?.taskId!==selected?.id ? h('p', { className: 'pac-memory-empty', role: detailLoading ? 'status' : undefined }, t(detailLoading ? 'settingsLoading' : 'memoryDetails')) : h('article', { className: 'pac-memory-detail' },
             h('h3', { className: 'pac-memory-inspector-title' }, kind === 'experience' ? t('memoryExperience') : kind === 'relation' ? t('memoryRelation') + ' · ' + object.relation : titleOf(object)),
             kind === 'relation' ? null : h('p', { className: 'pac-memory-inspector-meta' }, `${t('status')}: ${stateLabel(object.state || object.task_state || object.memory_state || selected?.state)} · ${dateValue(object.recordedAt || object.updatedAt || object.source?.occurredAt)}`),
-            kind === 'session-task' ? h(React.Fragment,null,h('p',{className:'pac-memory-detail-content'},object.content),h('h3',null,t('memoryProcess')),h('p',{className:'pac-memory-detail-content'},object.summary),h('p',{className:'pac-memory-record-meta'},t('session')+': '+object.sessionId),h('h3',null,t('memoryEntity')),(object.entities||[]).map(entity=>h('button',{className:'pac-memory-link',type:'button',key:entity.id,onClick:()=>choose({id:entity.id,type:'entity'})},entity.name)),h('h3',null,t('memoryRecord')),(object.memories||[]).map(memory=>h('button',{className:'pac-memory-link',type:'button',key:memory.id,onClick:()=>choose({id:memory.id,type:'memory'})},memory.content)),h('details',null,h('summary',null,h(Glyph,{name:'chevron'}),t('historyMessages')),(object.messages||[]).map(item=>h('button',{type:'button',className:'pac-memory-record',key:item.id,onClick:()=>choose({id:item.evidenceId,type:'experience'})},item.role+' · '+dateValue(item.occurredAt))),object.hasMore?h(Button,{size:'sm',variant:'outline',type:'button',disabled:detailLoading,onClick:async()=>{detailRequest.current?.abort();const controller=new AbortController();detailRequest.current=controller;setDetailLoading(true);try{const next=await requestMemory('GET',{sessionTaskId:object.id,version:object.version,offset:(object.messages||[]).length},undefined,controller.signal);if(!controller.signal.aborted)setDetail(current=>({...next,messages:[...current.messages,...next.messages],offset:0}))}catch(failure){if(!controller.signal.aborted)setError(String(failure.message))}finally{if(!controller.signal.aborted)setDetailLoading(false)}}},t('memoryLoadMore')):null)) : null,
+            kind === 'session-task' ? h(React.Fragment,null,h('p',{className:'pac-memory-detail-content'},object.content),h('h3',null,t('memoryProcess')),h('p',{className:'pac-memory-detail-content'},object.summary),h('p',{className:'pac-memory-record-meta'},t('session')+': '+object.sessionId),h('h3',null,t('memoryEntity')),(object.entities||[]).map(entity=>h('button',{className:'pac-memory-link',type:'button',key:entity.id,onClick:()=>choose({id:entity.id,type:'entity'})},entity.name)),h('h3',null,t('memoryRecord')),(object.memories||[]).map(memory=>h('button',{className:'pac-memory-link',type:'button',key:memory.id,onClick:()=>choose({id:memory.id,type:'memory'})},memory.content)),h('details',null,h('summary',null,h(Glyph,{name:'chevron'}),t('historyMessages')),(object.messages||[]).map(item=>h('button',{type:'button',className:'pac-memory-record',key:item.id,onClick:()=>choose(item.evidenceId?{id:item.evidenceId,type:'experience'}:{id:item.id,type:'raw-hit'})},item.role+' · '+dateValue(item.occurredAt))),object.hasMore?h(Button,{size:'sm',variant:'outline',type:'button',disabled:detailLoading,onClick:async()=>{detailRequest.current?.abort();const controller=new AbortController();detailRequest.current=controller;setDetailLoading(true);try{const next=await requestMemory('GET',{sessionTaskId:object.id,projectId:appliedFilters.current.projectId,sourceSystem:appliedFilters.current.sourceSystem,version:object.version,offset:(object.messages||[]).length},undefined,controller.signal);if(!controller.signal.aborted)setDetail(current=>({...next,messages:[...current.messages,...next.messages],offset:0}))}catch(failure){if(!controller.signal.aborted)setError(String(failure.message))}finally{if(!controller.signal.aborted)setDetailLoading(false)}}},t('memoryLoadMore')):null)) : null,
+            readOnlyDetail ? h('p', { className: 'pac-memory-record-meta' }, t('memoryScopedEditHint')) : null,
             kind === 'memory' ? h(React.Fragment,null,h('p',{className:'pac-memory-detail-content'},object.content),h('details', { className: 'pac-memory-edit' },h('summary',null,h(Glyph,{name:'chevron'}),t('memoryManagement')),
-              h('label', { className: 'pac-memory-field' }, t('memoryContent'), h('textarea', { className: 'pac-memory-edit-textarea', disabled: busy, value: content, onChange: event => setContent(event.currentTarget.value) })),
-              h('label', { className: 'pac-memory-field' }, t('memoryKind'), h('select', { className: 'pac-memory-edit-input', disabled: busy, value: memoryKind, onChange: event => setMemoryKind(event.currentTarget.value) }, ['fact','reflection','decision','summary'].map(value => h('option', { value, key: value }, value)))),
-              input('memoryPredicate', predicate, setPredicate), input('memoryObject', objectJSON, setObjectJSON), input('memoryScope', scopeJSON, setScopeJSON),
-              input('memoryValidFrom', validFrom, setValidFrom, 'datetime-local'), input('memoryValidTo', validTo, setValidTo, 'datetime-local'),
+              h('label', { className: 'pac-memory-field' }, t('memoryContent'), h('textarea', { className: 'pac-memory-edit-textarea', disabled: busy || readOnlyDetail, value: content, onChange: event => setContent(event.currentTarget.value) })),
+              h('label', { className: 'pac-memory-field' }, t('memoryKind'), h('select', { className: 'pac-memory-edit-input', disabled: busy || readOnlyDetail, value: memoryKind, onChange: event => setMemoryKind(event.currentTarget.value) }, ['fact','reflection','decision','summary'].map(value => h('option', { value, key: value }, value)))),
+              input('memoryPredicate', predicate, setPredicate, 'text', readOnlyDetail), input('memoryObject', objectJSON, setObjectJSON, 'text', readOnlyDetail), input('memoryScope', scopeJSON, setScopeJSON, 'text', readOnlyDetail),
+              input('memoryValidFrom', validFrom, setValidFrom, 'datetime-local', readOnlyDetail), input('memoryValidTo', validTo, setValidTo, 'datetime-local', readOnlyDetail),
               h('div', { className: 'pac-memory-actions' }, button('memorySave', saveMemory, true)))) : null,
             kind === 'entity' ? h('details', { className: 'pac-memory-edit' },h('summary',null,h(Glyph,{name:'chevron'}),t('memoryManagement')),
-              input('memoryEntityName', entityName, setEntityName),
-              h('label', { className: 'pac-memory-field' }, t('memoryEntityType'), h('select', { className: 'pac-memory-edit-input', disabled: busy, value: entityType, onChange: event => setEntityType(event.currentTarget.value) }, ['user','project','repository','person','tool','task','session','artifact','other'].map(value => h('option', { value, key: value }, value)))),
-              input('memoryEntityTags', entityTags, setEntityTags), input('memoryEntityAliases', entityAliases, setEntityAliases),
+              input('memoryEntityName', entityName, setEntityName, 'text', readOnlyDetail),
+              h('label', { className: 'pac-memory-field' }, t('memoryEntityType'), h('select', { className: 'pac-memory-edit-input', disabled: busy || readOnlyDetail, value: entityType, onChange: event => setEntityType(event.currentTarget.value) }, ['user','project','repository','person','tool','task','session','artifact','other'].map(value => h('option', { value, key: value }, value)))),
+              input('memoryEntityTags', entityTags, setEntityTags, 'text', readOnlyDetail), input('memoryEntityAliases', entityAliases, setEntityAliases, 'text', readOnlyDetail),
               h('div', { className: 'pac-memory-field' }, t('memoryEntityAttributes'), h('div', { className: 'pac-memory-attributes' },
                 attributes.map((row, index) => h('div', { className: 'pac-memory-attribute', key: index },
-                  h('input', { className: 'pac-memory-edit-input', 'aria-label': t('memoryAttributeKey'), disabled: busy, value: row.name, onChange: event => setAttributes(current => current.map((item, itemIndex) => index === itemIndex ? { ...item, name: event.currentTarget.value } : item)) }),
-                  h('input', { className: 'pac-memory-edit-input', 'aria-label': t('memoryAttributeValue'), disabled: busy, value: row.value, onChange: event => setAttributes(current => current.map((item, itemIndex) => index === itemIndex ? { ...item, value: event.currentTarget.value } : item)) }),
-                  h(Button, { size: 'sm', variant: 'ghost', className: 'pac-memory-attribute-remove', type: 'button', disabled: busy, 'aria-label': t('memoryDelete'), title: t('memoryDelete'), onClick: () => setAttributes(current => current.filter((_, itemIndex) => index !== itemIndex)) }, h(IconTrashOutlineRegular, { size: 16 })))),
-                h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy, onClick: () => setAttributes(current => [...current, { name: '', value: '' }]) }, h(IconPlusOutlineRegular, { size: 16 }), t('memoryAddAttribute')))),
+                  h('input', { className: 'pac-memory-edit-input', 'aria-label': t('memoryAttributeKey'), disabled: busy || readOnlyDetail, value: row.name, onChange: event => setAttributes(current => current.map((item, itemIndex) => index === itemIndex ? { ...item, name: event.currentTarget.value } : item)) }),
+                  h('input', { className: 'pac-memory-edit-input', 'aria-label': t('memoryAttributeValue'), disabled: busy || readOnlyDetail, value: row.value, onChange: event => setAttributes(current => current.map((item, itemIndex) => index === itemIndex ? { ...item, value: event.currentTarget.value } : item)) }),
+                  h(Button, { size: 'sm', variant: 'ghost', className: 'pac-memory-attribute-remove', type: 'button', disabled: busy || readOnlyDetail, 'aria-label': t('memoryDelete'), title: t('memoryDelete'), onClick: () => setAttributes(current => current.filter((_, itemIndex) => index !== itemIndex)) }, h(IconTrashOutlineRegular, { size: 16 })))),
+                h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy || readOnlyDetail, onClick: () => setAttributes(current => [...current, { name: '', value: '' }]) }, h(IconPlusOutlineRegular, { size: 16 }), t('memoryAddAttribute')))),
               h('div', { className: 'pac-memory-actions' }, button('memorySave', saveEntity, true))) : null,
             kind === 'task' ? h('div', { className: 'pac-memory-edit' },
               h('label', { className: 'pac-memory-field' }, t('status'), h('select', { className: 'pac-memory-edit-input', disabled: busy, value: taskState, onChange: event => setTaskState(event.currentTarget.value) }, ['open','active','waiting','completed','cancelled','merged'].map(value => h('option', { value, key: value }, value)))),
@@ -2602,9 +2606,9 @@ html[data-platform='darwin']:not([data-fullscreen]) .pac-sidebar-header{padding-
               h('p', { className: 'pac-memory-detail-content' }, object.content),
               h('p', { className: 'pac-memory-record-meta' }, `${object.source?.citation?.label || ''} · ${dateValue(object.source?.occurredAt)}`),
               h('div', { className: 'pac-memory-edit' },
-                h('label', { className: 'pac-memory-field' }, t('memoryExperienceNote'), h('textarea', { className: 'pac-memory-edit-textarea', disabled: busy, value: experienceNote, onChange: event => setExperienceNote(event.currentTarget.value) })),
-                input('memoryEntityTags', experienceTags, setExperienceTags),
-                h('label', { className: 'pac-memory-field' }, t('memoryAssociatedEntities'), h('select', { className: 'pac-memory-edit-input', disabled: busy, multiple: true, value: experienceEntityIds, onChange: event => setExperienceEntityIds([...event.currentTarget.selectedOptions].map(option => option.value)) },
+                h('label', { className: 'pac-memory-field' }, t('memoryExperienceNote'), h('textarea', { className: 'pac-memory-edit-textarea', disabled: busy || readOnlyDetail, value: experienceNote, onChange: event => setExperienceNote(event.currentTarget.value) })),
+                input('memoryEntityTags', experienceTags, setExperienceTags, 'text', readOnlyDetail),
+                h('label', { className: 'pac-memory-field' }, t('memoryAssociatedEntities'), h('select', { className: 'pac-memory-edit-input', disabled: busy || readOnlyDetail, multiple: true, value: experienceEntityIds, onChange: event => setExperienceEntityIds([...event.currentTarget.selectedOptions].map(option => option.value)) },
                   [...new Map([...(records.filter(record => record.type === 'entity')), ...(object.entities || [])].map(entity => [entity.id, entity])).values()].map(entity => h('option', { value: entity.id, key: entity.id }, entity.name)))),
                 h('div', { className: 'pac-memory-actions' }, button('memorySave', saveExperience, true)))) : null,
             object.sessionTasks?.length?h('section',null,h('h3',null,t('sessionTask')),object.sessionTasks.map(task=>h('button',{className:'pac-memory-link',type:'button',key:task.id,onClick:()=>choose({type:'session-task',id:task.id})},task.title))):null,

@@ -1,5 +1,5 @@
 import { compileLexicalSearch, compileHistoryMatchRank, compileHistoryPreviewPhrase, requestTopicTerms, normalizeSearchText } from './fts.js'
-import { containsOnlyProjectQuotes, evidenceProject } from './memory-project-scope.js'
+import { MemoryProjectScope, containsOnlyProjectQuotes } from './memory-project-scope.js'
 
 /** Strip only explicit leading requests, leaving quoted names, identifiers and business conditions intact. */
 export const memoryTopicTerms = requestTopicTerms
@@ -48,6 +48,7 @@ export function compileMemoryRecall(query) {
 export function recallMemories(memory, query, options) {
   const { count, memoryOffset, includeCandidates, state, historical, at, project, sourceSystem, entityId, from, to } = options
   const db = memory.db
+  const range = project ?? new MemoryProjectScope(db)
   const lexical = compileMemoryRecall(query)
   const weights = options.queryWeights
   const { terms } = lexical
@@ -68,21 +69,21 @@ export function recallMemories(memory, query, options) {
   clauses.push('(r.valid_from IS NULL OR r.valid_from<=?)', '(r.valid_to IS NULL OR r.valid_to>?)')
   params.push(at, at)
   if (historical) { clauses.push('(r.supersedes_memory_id IS NULL OR COALESCE(r.valid_from,r.recorded_at)<=?)'); params.push(at) }
-  if (entityId) { clauses.push("(r.entity_id=? OR json_extract(r.object_json,'$.entityId')=?)"); params.push(entityId, entityId) }
+  if (entityId) {
+    if (!range.has('entity',entityId)) clauses.push('0')
+    else { clauses.push("(r.entity_id=? OR json_extract(r.object_json,'$.entityId')=?)"); params.push(entityId,entityId) }
+  }
   if (from) { clauses.push('COALESCE(r.valid_from,r.recorded_at)>=?'); params.push(from) }
   if (to) { clauses.push('COALESCE(r.valid_from,r.recorded_at)<=?'); params.push(to) }
-  const sourceScope = `${project ? `AND ${evidenceProject('source')}=?` : ''} ${sourceSystem ? 'AND source.source_system=?' : ''}`
-  const sourceParams = [...(project ? [project.projectId] : []), ...(sourceSystem ? [sourceSystem] : [])]
+  const sourceScope = `AND ${range.evidenceSql('source')}`
   const checkSource = db.prepare(`SELECT 1 FROM memory_records r WHERE r.memory_id=? AND EXISTS(
-    SELECT 1 FROM memory_sources valid JOIN evidence source USING(evidence_id) JOIN source_blobs blob USING(content_hash)
-    WHERE valid.memory_id=r.memory_id AND valid.stance='supports' AND source.redaction_state='none' ${sourceScope}
-      ${historical && !state ? "AND (r.memory_state<>'superseded' OR source.author_role='user')" : ''}
-      AND (valid.quote IS NOT NULL AND instr(source_text(blob.content,blob.compressed,blob.content_hash),valid.quote)>0
-        OR valid.quote IS NULL AND source.author_role='user'))
-    ${project ? `AND ${containsOnlyProjectQuotes('r')}` : ''}`)
+    SELECT 1 FROM memory_sources valid JOIN evidence source USING(evidence_id)
+    WHERE valid.memory_id=r.memory_id AND ${range.memorySourceSql('valid')}
+      ${historical && !state ? "AND (r.memory_state<>'superseded' OR source.author_role='user')" : ''})
+    ${project?.projectId != null ? `AND ${containsOnlyProjectQuotes('r')}` : ''}`)
   const sourceCache = new Map()
   const validSource = row => {
-    if (!sourceCache.has(row.memory_id)) sourceCache.set(row.memory_id, !!checkSource.get(row.memory_id, ...sourceParams, ...(project ? [project.projectId] : [])))
+    if (!sourceCache.has(row.memory_id)) sourceCache.set(row.memory_id, !!checkSource.get(range.params, row.memory_id, ...(project?.projectId != null ? [project.projectId] : [])))
     return sourceCache.get(row.memory_id)
   }
   const readName = db.prepare('SELECT canonical_name FROM memory_entities WHERE entity_id=?')
@@ -117,6 +118,7 @@ export function recallMemories(memory, query, options) {
   const boundedWeak = [...lexical.search.fragments.values()].every(parents => parents.some(parent => fullSet.has(parent.term)))
   let maximal = 0
   for (const row of rows) {
+    if (entityId && !validSource(row)) continue
     const item = describe(row)
     if (!lexical.admits(item.matched)) continue
     if (weights) item.queryWeight = weights.reduce((sum, { term, weight }) => sum + (item.matched.has(term) ? weight : 0), 0)
@@ -153,21 +155,21 @@ export function recallMemories(memory, query, options) {
         WHERE ${clauses.join(' AND ')} AND valid.stance='supports' AND source.redaction_state='none'
         AND r.memory_id NOT IN (SELECT value FROM json_each(?)) ${sourceScope}
         ${historical && !state ? "AND (r.memory_state<>'superseded' OR source.author_role='user')" : ''}
-        ${project ? `AND ${containsOnlyProjectQuotes('r')}` : ''}`)
+        ${project?.projectId != null ? `AND ${containsOnlyProjectQuotes('r')}` : ''}`)
       const checkOwner = db.prepare(`SELECT 1 FROM session_task_messages owns JOIN history_messages m USING(message_id)
-        WHERE owns.session_task_id=? AND m.evidence_id=? LIMIT 1`)
+        WHERE owns.session_task_id=? AND m.evidence_id=? AND ${range.messageSql('m')} LIMIT 1`)
       const readOriginal = db.prepare(`SELECT source_text(content,compressed,content_hash) AS text FROM source_blobs
         WHERE content_hash=(SELECT content_hash FROM evidence WHERE evidence_id=?)`)
       const originals = new Map()
-      for (const row of paths.iterate(JSON.stringify([...taskRanks.keys()]), ...params, JSON.stringify([...directIds]),
-        ...sourceParams, ...(project ? [project.projectId] : []))) {
+      for (const row of paths.iterate(range.params, JSON.stringify([...taskRanks.keys()]), ...params, JSON.stringify([...directIds]),
+        ...(project?.projectId != null ? [project.projectId] : []))) {
         const item = linked.get(row.memory_id) ?? describe(row)
         const quoteTerms = lexical.match(row.quote ?? '')
         if (!lexical.identifiers.every(term => item.matched.has(term) || quoteTerms.has(term))) continue
-        if (!checkOwner.get(row.session_task_id, row.evidence_id)) continue
+        if (!checkOwner.get(range.params,row.session_task_id, row.evidence_id)) continue
         if (!originals.has(row.evidence_id)) originals.set(row.evidence_id, readOriginal.get(row.evidence_id)?.text)
         const original = originals.get(row.evidence_id)
-        if (original == null || !(row.quote !== null ? original.includes(row.quote) : row.author_role === 'user')) continue
+        if (original == null || !(row.quote !== null ? row.quote.length > 0 && original.includes(row.quote) : row.author_role === 'user')) continue
         const candidate = { evidenceId: row.evidence_id, quote: row.quote, task: taskRanks.get(row.session_task_id),
           matched: quoteTerms, score: lexical.rank(row.quote ?? '', quoteTerms) }
         if (!item.path || comparePath(candidate, item.path) < 0) item.path = candidate

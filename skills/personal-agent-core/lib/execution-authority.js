@@ -1,4 +1,5 @@
 /** Revalidate the selected operation independently from discovery and worker selection. */
+import { assertExecutionTargetScope } from './execution-scope.js'
 import { realpathSync, statSync } from 'node:fs'
 import { directoryWithin } from './worker-workspace.js'
 import { nowIso } from './ids.js'
@@ -39,6 +40,8 @@ export function executionAuthority(service,args,{method,params,feature,signal,ex
     service.workerLifetime.signal.throwIfAborted()
     service.assertMemoryAvailable()
     if (admission?.token) service.executionRequests.assertOwner(args)
+    const target=admission?.target ?? args.association ?? args._taskAssociation?.target ?? args._executionTarget
+    assertExecutionTargetScope(service,args,target)
     const latest=currentSettings(service)
     service.flags.assert('task.native')
     if (external && JSON.stringify(roots)!==JSON.stringify(latest.allowedWorkspaceRoots)) {
