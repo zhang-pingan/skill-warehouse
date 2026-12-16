@@ -53,7 +53,7 @@ check('text and recent candidates filter a conflicting binding before rank, coun
   return {sessionId:'mock-analysis',value:{candidates:input.candidates.map(x=>({candidateId:x.candidateId,compatible:false,confidence:0,reason:'unrelated'}))}}
  }
  const model=await s.semanticCandidates({query:'invoice AC',objective:'invoice AC',...filters})
- assert.ok(supplied.every(x=>x.taskId!==AC.taskId));assert.equal(model.association.status,'complete')
+ assert.ok(supplied.every(x=>x.candidateId!==AC.taskId));assert.equal(model.association.status,'complete')
 })
 
 for(const filtered of [true,false])check(`ledger selection preserves native cross-directory continuation, filtered=${filtered}`,async({s,db,l,link,rows:{AC,BC},projects,f})=>{
@@ -532,7 +532,7 @@ check('exact-name verification checks the fork source separately from the execut
   s.config={...s.config,semanticRoutingEnabled:true}
   s.context.sessionController={}
   s.analysisRuns.run=async({input})=>({sessionId:'fixture-model',value:{candidates:input.candidates.map(item=>({
-    candidateId:item.candidateId,compatible:item.taskId===taskId,confidence:item.taskId===taskId?0.99:0,reason:'fixture',
+    candidateId:item.candidateId,compatible:item.candidateId===taskId,confidence:item.candidateId===taskId?0.99:0,reason:'fixture',
   }))}})
   const args={...nativeRequest(AC,'exact-name'),objective:'继续“'+name+'”',query:name,limit:1}
   const route=await s.operate({...args,action:'route'},operator)
@@ -794,7 +794,7 @@ check('a superseded name does not compete with its current owner in full-range v
   s.config={...s.config,semanticRoutingEnabled:true}
   s.context.sessionController={}
   s.analysisRuns.run=async({input})=>({sessionId:'fixture-model',value:{candidates:input.candidates.map(item=>({
-    candidateId:item.candidateId,compatible:item.taskId===child,confidence:item.taskId===child?0.99:0,reason:'fixture',
+    candidateId:item.candidateId,compatible:item.candidateId===child,confidence:item.candidateId===child?0.99:0,reason:'fixture',
   }))}})
   const ids={query:objective,objective:'继续“'+objective+'”',limit:1}
   const route=await locate(ids,child)

@@ -95,9 +95,10 @@ test('association keeps lexical rank and similarity, reports model failures and 
     return { sessionId: 'analysis', value: { candidates: input.candidates.map(row => ({ candidateId: row.candidateId, compatible: true, confidence: 0.99, reason: 'Matches requested work' })) } }
   }
   const candidates = await f.service.semanticCandidates(args)
-  assert.equal(seen.candidates[0].relevance.rank, 1)
+  assert.deepEqual(seen.candidates[0].relevance, { expression: candidates.candidates[0].relevance.expression })
   assert.equal(seen.candidates[0].score, undefined)
-  assert.equal(candidates.candidates[0].objectiveSimilarity, seen.candidates[0].objectiveSimilarity)
+  assert.equal(typeof candidates.candidates[0].objectiveSimilarity, 'number')
+  assert.equal(seen.candidates[0].objectiveSimilarity, undefined)
   assert.equal(candidates.candidates[0].associationConfidence, 0.99)
   assert.equal(candidates.association.status, 'complete')
   const partial = await f.service.operate({ action: 'route', ...args })

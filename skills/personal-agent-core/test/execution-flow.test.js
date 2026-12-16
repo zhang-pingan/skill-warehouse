@@ -360,7 +360,7 @@ test('an explicit query retains the ranked candidate page and permits scoped sam
   const calls = adapter(service, root)
   service.context = { sessionController: {} }
   service.analysisRuns.run = async ({ input }) => {
-    assert.deepEqual(input.candidates.map(candidate => candidate.sessionTaskId), [selected.session_task_id])
+    assert.deepEqual(input.candidates.map(candidate => candidate.candidateId), [selected.session_task_id])
     assert.ok(input.candidates[0].matchedEvidence[0].evidenceId)
     return { sessionId: 'fixture-analysis', value: { candidates: input.candidates.map(({ candidateId }) => ({
       candidateId, compatible: true, confidence: 0.99, reason: 'Fixture',

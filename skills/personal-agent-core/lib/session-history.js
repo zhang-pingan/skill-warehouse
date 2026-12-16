@@ -1,6 +1,6 @@
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { nowIso, sha256, stableId } from './ids.js'
-import { searchTerms, normalizeSearchText, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview, resolveQueryWeights } from './fts.js'
+import { searchTerms, normalizeSearchText, associationPreview, associationTerms, compileHistoryPreviewPhrase, compileHistorySearch, historyMatchPreview, resolveQueryWeights } from './fts.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 import { MemoryProjectScope } from './memory-project-scope.js'
 import { historySearchInfo, historyTaskMatch, historyLanePage } from './history-search-info.js'
@@ -444,6 +444,9 @@ export class SessionHistory {
     const page = records.slice(offset, offset + limit)
     const phrase = _matchPreviews && search && compileHistoryPreviewPhrase(query)
     const previews = new Map()
+    const policy = _executionScope && _includeMatchedIds && search
+      ? associationTerms(search.fullTerms, search.supplemental, search.topics, search.fragments.keys(), evidenceWeights) : null
+    const evidenceTerms = policy && new Map()
     if (search) for (const [index, record] of page.entries()) {
       const candidate = candidates.get(record.id)
       candidate.rawTerms ??= new Set()
@@ -466,12 +469,19 @@ export class SessionHistory {
         for (const term of hit.matchedTerms) covered.add(term)
         if (selected.length === 5) break
       }
+      const visible = new Set()
       record.matches = selected.map(hit => {
-        if (_matchPreviews && !previews.has(hit.rowid)) {
+        if (_matchPreviews && !policy && !previews.has(hit.rowid)) {
           previews.set(hit.rowid, historyMatchPreview(hit.text, [hit.matchedTerms], phrase))
         }
-        const snippet = _matchPreviews ? previews.get(hit.rowid) : hit.text.slice(0, 240)
-        const snippetTerms = new Set(search.match(snippet))
+        const shared = policy && evidenceMessages.get(hit.evidence_id).length > 1
+        const snippet = policy ? associationPreview(hit, policy, visible, shared ? previews : null)
+          : _matchPreviews ? previews.get(hit.rowid) : hit.text.slice(0, 240)
+        const snippetTerms = new Set(policy && snippet === hit.text ? hit.matchedTerms : search.match(snippet))
+        if (policy) {
+          evidenceTerms.set(hit.evidence_id, hit.matchedTerms)
+          for (const term of hit.matchedTerms) if (snippetTerms.has(term)) visible.add(term)
+        }
         return { evidenceId: hit.evidence_id, occurredAt: hit.occurred_at,
           matchedTerms: search.fullTerms.filter(term => hit.matchedTerms.includes(term)),
           snippet, snippetTruncated: snippet !== hit.text,
@@ -495,6 +505,7 @@ export class SessionHistory {
     }
     const discoveryCoverage = _includeMatchedIds ? {
       scopeTotal: rows.length,
+      ...(policy ? { evidenceTerms } : {}),
       ...(page.length < limit ? { matchedIds: records.map(record => record.id) } : {}),
     } : {}
     return { records: page, ...discoveryCoverage, ...(_matchedTasks ? { matchedTasks: records.map((record, index) => ({ id: record.id, title: record.title, rank: index + 1, matchedTerms: record.matchedTerms })) } : {}), total: records.length, hasMore: records.length > offset + limit,

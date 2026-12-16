@@ -46,6 +46,8 @@ Codex 连接在 `initialize` 握手中默认声明 `experimentalApi: true`，以
 
 提炼使用 `memoryExtractionModelPolicy`、`memoryExtractionInputChars`、`memoryExtractionOutputChars` 和 `memoryExtractionBudgetMs`（默认 10 分钟）。任务关联使用对应的 `taskAssociationModelPolicy`、`taskAssociationInputChars`、`taskAssociationOutputChars` 和 `taskAssociationBudgetMs`（默认 2 分钟）。未指定策略时使用 DSH 默认模型。Worker 验收证据和结果摘录分别使用 `workerEvidenceInputChars` 和 `workerResultOutputChars`。
 
+任务关联默认输入上限为 48,000 字符，默认输出上限为 12,000 字符，按 JavaScript UTF-16 代码单元计。输入包含最终 JSON 的字段名、转义、证据引用及截断说明，固定指令与原生会话开销另计。输出按解析前的完整文本计，包含空白及代码围栏。历史与账本分别受候选页上限约束，默认各 50 项。多轮分配只调整同一次请求可见的概述和原文，详见[任务与执行](tasks-and-workers.md#消息执行流程)。
+
 加载旧 Cordis 配置或已保存设置时，将 `backgroundModelPolicy` 复制到两个策略选择，将 `analysisInputChars` 和 `analysisOutputChars` 复制到各自原先影响的提炼、关联和 Worker 限制，将 `analysisBudgetMs` 迁入任务关联时限。显式的新字段优先。旧设置缺少 `codexHistoryEnabled` 时，以旧 `codexWorkerEnabled` 的值初始化历史同步。
 
 运行状态列表同时显示历史导入、记忆提炼和 Inbox 的已处理数量。历史同步完成后触发的提炼单独记录状态；提炼失败不会把已成功的历史同步标记为失败。关闭定时触发不会关闭执行验收、恢复对账或备份校验。

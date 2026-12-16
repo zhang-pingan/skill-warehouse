@@ -75,10 +75,17 @@ export class AnalysisRuns {
     }
   }
 
+  /** Preserve preflight failures without allocating a native session or storing source text. */
+  recordBlockedAssociation(options, message, failure) {
+    const at = this.at()
+    this.db.prepare("INSERT INTO analysis_runs(run_id,purpose,state,started_at,finished_at,input_count,model_json,error,result_json) VALUES(?,?,'failed',?,?,?,?,?,?)")
+      .run(randomUUID(), options.purpose, at, at, failure.candidateCount, JSON.stringify(options.selection ?? null), message, JSON.stringify({ failure }))
+  }
+
   async runOnce(options, signal, commit) {
     const id = randomUUID()
     this.db.prepare("INSERT INTO analysis_runs(run_id,purpose,state,started_at,input_count,model_json) VALUES(?,?,'running',?,?,?)")
-      .run(id, options.purpose, this.at(), options.input.evidence?.length ?? options.input.messages?.length ?? 0, JSON.stringify(options.selection ?? null))
+      .run(id, options.purpose, this.at(), options.input.evidence?.length ?? options.input.messages?.length ?? (options.purpose === 'task-association' ? options.input.candidates?.length ?? 0 : 0), JSON.stringify(options.selection ?? null))
     try {
       const result = await managedAnalysis(this.context, { ...options, signal, onSession: ({ sessionId, parentSessionId, available }) => {
         this.db.prepare('UPDATE analysis_runs SET session_id=?,parent_session_id=?,log_available=? WHERE run_id=?').run(sessionId, parentSessionId, available ? 1 : 0, id)

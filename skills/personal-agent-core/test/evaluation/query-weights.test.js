@@ -95,7 +95,7 @@ test('route and execute deliver weighted candidates but preserve incomplete-page
     assert.equal(result.discovery.candidates[0].relevance.queryWeight,3)
   }
   assert.equal(inputs.length,2)
-  assert(inputs.every(input=>input.candidates[0].relevance.queryWeight===3))
+  assert(inputs.every(input=>input.candidates[0].relevance.expression && input.candidates[0].relevance.queryWeight===undefined))
   assert.equal(f.service.database.db.prepare('SELECT COUNT(*) AS n FROM executions').get().n,0)
 })
 

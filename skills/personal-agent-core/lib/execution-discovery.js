@@ -11,17 +11,20 @@ export function objectiveScore(left, right) {
   return a.size && b.size ? 2 * [...a].filter(item => b.has(item)).length / (a.size + b.size) : 0
 }
 
-/** Use up to two quoted labels for retrieval while retaining the whole execution objective. */
+/** Every quoted label can identify an existing candidate. Retrieval and exact continuation require an unambiguous list. */
 function quotedTaskNames(objective) {
   const quotes = String(objective).matchAll(/“([^“”]*)”|「([^「」]*)」|『([^『』]*)』|《([^《》]*)》|"([^"\r\n]*)"/gu)
+  const labels = new Set()
   const names = []
+  let eligible = true
   for (const quote of quotes) {
-    if (names.length === 2) return undefined
     const name = quote.slice(1).find(value => value !== undefined).trim()
-    if (name.length < 2 || name.length > 120 || /[“”「」『』《》"]/u.test(name) || !/[\p{L}\p{N}]/u.test(name)) return undefined
-    names.push(name)
+    const label = normalizeTaskLabel(name)
+    if (label) labels.add(label)
+    if (names.length >= 2 || name.length < 2 || name.length > 120 || /[“”「」『』《》"]/u.test(name) || !/[\p{L}\p{N}]/u.test(name)) eligible = false
+    else names.push(name)
   }
-  return names.length ? names : undefined
+  return { labels, retrieval: eligible && names.length ? names : undefined }
 }
 
 const taskExecutors = `WITH targets AS (SELECT t.*,${taskExecutorRef('t')} AS executor_ref,${taskSourceSystem('t')} AS executor_system FROM tasks t)`
@@ -47,7 +50,7 @@ export function exactContinuationName(args) {
     || args.worker === 'internal' || args.intent === 'new' || args.newTask || args.forceFork
     || args.sessionAction && args.sessionAction !== 'continue'
     || args.intent !== 'continue' && args.sessionAction !== 'continue') return null
-  const names = quotedTaskNames(args.objective)
+  const names = quotedTaskNames(args.objective).retrieval
   return names?.length === 1 ? names[0] : null
 }
 
@@ -104,10 +107,11 @@ export function discoverExecutionTargets(service, args = {}) {
   const range = new MemoryProjectScope(db, project, system)
   const query = usesExecutionSearch(service, args) ? requireExecutionQuery(args.query) : null
   const automatic = !taskId && !historyId && !sessionId && args.intent !== 'new' && args.sessionAction !== 'new'
-  const quotedNames = automatic && args.objective ? quotedTaskNames(args.objective) : undefined
+  const objectiveNames = args.objective && (automatic || args.includeNamedAlternatives) ? quotedTaskNames(args.objective) : undefined
+  const quotedNames = automatic ? objectiveNames?.retrieval : undefined
   const namedAlternatives = args.includeNamedAlternatives && quotedNames?.length === 2
     && normalizeTaskLabel(quotedNames[0]) !== normalizeTaskLabel(quotedNames[1]) ? quotedNames : null
-  const historicalLabels = namedAlternatives ? new Map() : null
+  const historicalLabels = args.includeNamedAlternatives && objectiveNames?.labels.size ? new Map() : null
   // A Task moves to the history lane only if that history is eligible for the same request.
   const bySession = !!sessionId && !taskId && !historyId
   const linkedHistory = query !== null || bySession ? `AND NOT EXISTS (
@@ -274,13 +278,17 @@ export function discoverExecutionTargets(service, args = {}) {
   }), coverage }
   if (identityConflict) Object.assign(result,identityConflict,{candidates:[]})
   else result.candidates = result.candidates.map(target => observeExecutionTarget(db,target))
-  if (namedAlternatives) {
-    result.namedAlternatives = namedAlternatives.map(name => {
-      const label = normalizeTaskLabel(name)
-      const matching = result.candidates.filter(candidate =>
-        [candidate.objective, ...(historicalLabels.get(candidate.candidateId) ?? [])].some(value => normalizeTaskLabel(value) === label))
-      return { name, candidateIds: matching.map(candidate => candidate.candidateId) }
-    })
+  if (args.includeNamedAlternatives && history?.evidenceTerms) result.evidenceTerms = history.evidenceTerms
+  if (historicalLabels) {
+    // A quoted goal can differ from both the history title and its linked ledger objective.
+    const options = namedAlternatives?.map(name => ({ name, candidateIds: [] }))
+    for (const candidate of result.candidates) {
+      const labels = [candidate.objective, ...(historicalLabels.get(candidate.candidateId) ?? [])].map(normalizeTaskLabel)
+      if (options) {
+        for (const option of options) if (labels.includes(normalizeTaskLabel(option.name))) option.candidateIds.push(candidate.candidateId)
+      } else if (labels.some(label => objectiveNames.labels.has(label))) candidate.namedByObjective = true
+    }
+    if (options) result.namedAlternatives = options
   }
   return result
 }

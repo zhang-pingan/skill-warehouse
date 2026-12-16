@@ -16,6 +16,7 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 | [基线索引](baselines.json) | 当前对照、原始 B0、Git 源码版本和测量文件 |
 | [B0 基线报告](docs/baseline-report.md) | 优化前的指标、测量条件、失败及适用范围 |
 | [检索优化验证](docs/retrieval-validation.md) | 第 2 项候选实验、验证和应用记录 |
+| [模型可见结果精简与任务关联预算](docs/model-output-and-association-budget.md) | 已核对多引号点名、共享证据窗口、跨消息互补和补充名称。保留历次实测，正式验收未通过，待独立复核 |
 | [任务上下文优化验证](docs/context-validation.md) | 第 3 项候选实验、验证和应用记录 |
 | [确认样本设计](docs/confirmation-design.md) | 独立来源族、样本规划和统计规则 |
 | [结果目录](results/) | 各批次原始输入、输出、审阅、用量及历史对照的源码存档 |
@@ -102,6 +103,56 @@ node test/evaluation/run.js . NEW_OUTPUT_DIRECTORY
 空 gold 的用例不计入召回分母；它们仍进入调用耗时、错误及覆盖统计。返回历史材料不等于模型根据材料作出了正确拒答，因此不从“没有结果”推算拒答正确率。错误或未执行查询对有 gold 项计 0，不删除失败用例。
 
 [`score.js`](score.js) 先在来源族内求均值，再对来源族做固定种子的 2,000 次 bootstrap，报告 95% 描述性区间。重复运行不增加独立样本数。合成题型相关、来源族少、人工预置任务归属及轻量数据规模限制了外推；这些区间不能直接代表真实个人数据库的总体准确率或正式上线收益。
+
+## 模型结果与任务关联
+
+[专项方案与实测](docs/model-output-and-association-budget.md)独立于检索实验编号。首次对照使用插件提交 `c2e1984`，与 R-031 登记源码之间的后续改动一并保留。对照可从插件目录执行 `git archive c2e1984 lib schema.sql index.js client.js package.json | tar -x -C CONTROL` 提取到本目录下预建的空目录，复用插件依赖。所有结果写入新目录，`CONFIG` 使用下文隔离运行器支持的本机模型配置路径，不把凭据值放入配置或结果。
+
+```sh
+node test/evaluation/association-measure.js CONTROL NEW_OFFLINE
+node test/evaluation/association-model.js CONFIG CONTROL NEW_MAIN main
+node test/evaluation/association-model.js CONFIG CONTROL NEW_ROUTE route
+node test/evaluation/association-model.js CONFIG CONTROL NEW_PRESSURE pressure
+node test/evaluation/association-model.js CONFIG CONTROL NEW_CLIPPED clipped
+node test/evaluation/association-replay.js HARNESS_CHECKOUT NEW_MAIN NEW_REPLAY
+node test/evaluation/association-review.js NEW_ROUTE NEW_ROUTE_CHECK.json
+node test/evaluation/association-review.js NEW_PRESSURE NEW_PRESSURE_CHECK.json
+node test/evaluation/association-review.js NEW_CLIPPED NEW_CLIPPED_CHECK.json
+```
+
+离线复用同一份服务输出与候选页，对比工具渲染、分层字段、最终长度和最短输出。压力夹具固定 50 项历史、每项三条分散原文，可叠加 50 项账本。真实探针按来源与重复次数固定 AB/BA 顺序，使用单独的源码、账本和原生会话。主会话测量从用户请求到回答。路由测量从生产只读入口到决定，使用真实关联模型与合成的只读原生状态，不向 worker 派发。长概述组在两档预算下核对同一目标。主会话回放按工具调用 ID 关联原生日志及参数，另在隔离 Web profile 验证真实注册工具。路由复查读取已关闭的合成会话，按原始回复统计输出长度，用当前源码核对输入和完整提示、响应解析、决定及补读请求。复查不发起新推理。小样本结果只用于探索，完整确认遵循[确认设计](docs/confirmation-design.md)。
+
+返修复测用 `REVIEWED` 指向首次实施冻结的 `results/model-output-and-association-budget/route-final/candidate`。离线命令中的 `CONTROL` 仍为最初的 `c2e1984`，读取 `reviewed` 和 `after` 列比较返修前后。两版独立发现候选，按顺序核对任务及证据 ID。每档压力页交替分配 12 次，`reviewedEvidence` 与 `evidence` 分别统计实际命中、原文连续性和 ID 数。`late` 使用后置词，`beyond` 将词放在预览长度之外。
+
+```sh
+node test/evaluation/association-measure.js CONTROL NEW_MEASURED REVIEWED
+for stage in route names uncertain clipped pressure memory
+do
+  node test/evaluation/association-model.js CONFIG REVIEWED "NEW_$stage" "$stage"
+done
+for stage in route names uncertain clipped pressure
+do
+  node test/evaluation/association-review.js "NEW_$stage" "NEW_$stage-checked.json"
+done
+node test/evaluation/association-memory-review.js NEW_memory NEW_memory-checked.json
+```
+
+`names` 验证单项续接与暂缓，`uncertain` 要求明确指出需要补读的南岸任务。`memory` 使用[包含记忆与支持原文的合成账本](association-memory.js)，仅在隔离夹具开启候选记忆，使用实际临时项目 ID。核对回答、证据 ID、状态冲突、关联来源、两组偏移与作用范围。`extra` 记录超过题目最低必要次数的读请求，其中可能包含有效核验。[工具记录复查](association-memory-review.js)关联调用和结果，检查补读归属及引用，另须逐条阅读答案确认语义。复查不计入真实模型请求。
+
+第二轮直接对照 `FIRST` 取 `results/model-output-and-association-budget/repair/route/candidate`，生产源码摘要以 `9f8923de` 开头。`MEMORY` 取同一轮的 `repair/memory`。所有输出路径必须是新路径。第二轮的 `quotes` 测量多引号续接及暂缓。`complement` 与 `supplemental` 在 50 项的等长原文中加入可区分批次的标签，预先指定唯一蓝签目标。两组均要求直接续接正确目标，保留证据不足、错误和超时。已有记忆请求通过[离线逐字校验](association-memory-equivalence.js)复用，两版各自在合成库中恢复记录的项目 ID，再按原参数执行所有调用并和原始工具消息逐字比对。
+
+```sh
+node test/evaluation/association-measure.js CONTROL NEW_MEASURED FIRST
+node test/evaluation/association-window-measure.js FIRST NEW_WINDOWS
+node test/evaluation/association-memory-equivalence.js MEMORY NEW_MEMORY_CHECK.json
+for stage in quotes route uncertain clipped complement supplemental pressure
+do
+  node test/evaluation/association-model.js CONFIG FIRST "NEW_$stage" "$stage"
+  node test/evaluation/association-review.js "NEW_$stage" "NEW_$stage-checked.json"
+done
+```
+
+[窗口测量](association-window-measure.js)对每版每场景先核对一次生产预览，然后交替执行 12 次。`rows.jsonl` 保留身份及相关性、两个阶段每条可见原文、实际命中词与计时序列。`summary.json` 中的 `fullChars` 和 `chars` 为预算前后字符数，`fullComplete` 和 `complete` 表示这两个阶段覆盖全部可用词项的任务数，`full` 表示覆盖全部显式查询词的任务数。`counts` 分别统计每个词的原文可用任务数、实际可见任务数和命中片段数。同一词出现在同一任务多个片段时，从第二条起计入 `duplicate`。`omitted` 是只保留引用的条数。发现耗时包含读取、预览与线程通信。另测预览的时间只含已知命中消息的选窗和可见词核对。`transfer` 是 V8 序列化发现结果的字节数估计。
 
 ## 真实模型探针
 

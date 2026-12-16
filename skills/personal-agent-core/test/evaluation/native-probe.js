@@ -71,6 +71,8 @@ export async function apply(ctx) {
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(options.budgetMs)])
     fixture = await createFixture(visible, { analysisInputChars: 100000 })
     const service = fixture.service
+    const scopeProjectId = options.input.memoryEvaluation ? fixture.maps.projects.get('harbor') : undefined
+    if (options.input.memoryEvaluation) service.config = { ...service.config, memorySearchIncludeCandidates: true }
     service.context = ctx
     service.analysisRuns.context = ctx
     service.results = new ExecutionResults(service, workerProjection)
@@ -84,12 +86,13 @@ export async function apply(ctx) {
       target = await service.mainSession.ensure()
       target.agent.model.select(selection)
       if (options.purpose === 'native-main') {
-        const prompt = `${options.input.query}\n\n时间条件：问题中的日期时间均为 UTC；本次资料观测时点为 ${options.input.observedAt}，查询指定时点为 ${options.input.asOf}。`
+        const query = scopeProjectId ? options.input.query.replace('{{harbor}}', scopeProjectId) : options.input.query
+        const prompt = `${query}\n\n时间条件：问题中的日期时间均为 UTC；本次资料观测时点为 ${options.input.observedAt}，查询指定时点为 ${options.input.asOf}。`
         await ctx.sessionController.prompt({ sessionId: target.sessionId, requestId: randomUUID(), mode: 'queue', clientTimeZone: 'UTC', content: [{ type: 'text', text: prompt }] }, signal)
         await target.agent.whenIdle()
         const observation = await observe(ctx, target.sessionId)
         return { ok: observation.endings.at(-1)?.kind === 'completed' && !signal.aborted, purpose: options.purpose,
-          elapsedMs: performance.now() - started, ...observation, evidenceMap: Object.fromEntries(fixture.maps.evidence) }
+          elapsedMs: performance.now() - started, ...observation, scopeProjectId, evidenceMap: Object.fromEntries(fixture.maps.evidence) }
       }
       const backend = options.input.backend
       if (!['dsh', 'codex'].includes(backend)) throw new Error('Unknown worker backend')

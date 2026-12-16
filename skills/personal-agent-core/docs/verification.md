@@ -12,6 +12,8 @@
 npm run check
 ```
 
+运行 `node --test test/evaluation/association-*.test.js test/evaluation/model-tool-output.test.js` 检查模型文本、直接与关联记忆、独立分页、多引号点名、双选、截断时的全范围核验、共享消息的独立窗口、两次截取后的互补词、补充名称和原文归属、输入与输出边界、补读请求及派发阻断。实际注册工具、会话回放和真实模型成对测量由[评测目录](../test/evaluation/README.md#模型结果与任务关联)维护。字符降幅只描述序列化文本，不能代替端到端用量或质量验证。
+
 项目、来源与证据范围的正式隔离回归：
 
 ```sh

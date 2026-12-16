@@ -112,7 +112,8 @@ export function requestTopicTerms(query) {
   return [...new Set(searchTerms(content).map(normalizeSearchText))].filter(term => !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(term) || term.length === 2)
 }
 
-function normalizedSpans(text, terms) {
+/** Locate normalized search terms in the original UTF-16 text, preserving whole source graphemes. */
+export function historyTermSpans(text, terms, association = false) {
   const canonical = text.normalize('NFKC')
   const normalized = canonical.toLocaleLowerCase()
   const normalizedTerms = new Set(terms.map(term => term.toLocaleLowerCase()))
@@ -123,11 +124,20 @@ function normalizedSpans(text, terms) {
     }
   }
   for (const term of normalizedTerms) {
+    if (association && /[^\p{L}\p{N}_]/u.test(term)) {
+      for (const match of normalized.matchAll(compileHistoryPreviewPhrase(term))) {
+        spans.push({ term, start: match.index, end: match.index + match[1].length })
+      }
+      continue
+    }
     if (!substringTerm.test(term)) continue
     for (let start = normalized.indexOf(term); start !== -1; start = normalized.indexOf(term, start + 1)) {
       spans.push({ term, start, end: start + term.length })
     }
   }
+  // Full-width ASCII folds one-to-one. Combining sequences still need grapheme mapping.
+  if (association && canonical !== text && normalized.length === text.length && !/\p{M}|\u200d/u.test(text)
+      && text.replace(/[\uff01-\uff5e]/gu, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)) === canonical) return spans
   return originalSpans(text, canonical, normalized, spans)
 }
 
@@ -355,7 +365,7 @@ export function compileHistoryMatchRank(query, terms) {
   }
 }
 
-function previewStart(spans, width, lastStart) {
+function previewStart(spans, width, lastStart, rank) {
   // Each occurrence contributes its term for every window that contains the full occurrence.
   const events = []
   for (const { term, start, end } of spans) {
@@ -365,7 +375,7 @@ function previewStart(spans, width, lastStart) {
   }
   events.sort((a, b) => a.at - b.at)
   const active = new Map()
-  let best = { count: 0, first: 0, last: 0 }
+  let best = { first: 0, last: 0, score: null }
   for (let i = 0; i < events.length;) {
     const at = events[i].at
     do {
@@ -374,10 +384,13 @@ function previewStart(spans, width, lastStart) {
       if (count) active.set(term, count)
       else active.delete(term)
     } while (events[i]?.at === at)
-    if (active.size > best.count) best = { count: active.size, first: at, last: events[i].at - 1 }
-    else if (active.size === best.count && at === best.last + 1) best.last = events[i].at - 1
+    if (!active.size) continue
+    const score = rank ? rank(active.keys()) : active.size
+    const diff = rank ? compareWindowScores(score, best.score) : score - (best.score ?? 0)
+    if (diff > 0) best = { score, first: at, last: events[i].at - 1 }
+    else if (!diff && at === best.last + 1) best.last = events[i].at - 1
   }
-  if (!best.count) return 0
+  if (!best.score) return 0
   let anchor = Infinity
   for (const { start, end } of spans) {
     if (start >= best.first && end <= best.first + width) anchor = Math.min(anchor, start)
@@ -436,7 +449,63 @@ export function historyMatchPreview(text, termGroups, phrase = null) {
   if (text.length <= previewLimit) return text
   const preferred = phrase && phrasePreview(text, phrase)
   if (preferred) return preferred
-  const spans = normalizedSpans(text, [...new Set(termGroups.flat())])
+  const spans = historyTermSpans(text, [...new Set(termGroups.flat())])
   const width = previewLimit - 2
   return clippedPreview(text, spans.length ? previewStart(spans, width, text.length - width) : 0)
+}
+
+/** Prioritize new complete terms and names before repeats. Fragments never outweigh complete hits. */
+export function associationTerms(fullTerms = [], supplemental = [], topics = [], weak = [], weights) {
+  const full = new Set(fullTerms), names = new Set(supplemental), topic = new Set(topics)
+  const terms = new Set([...full, ...names, ...topic, ...weak])
+  function rank(hits, covered) {
+    let fresh = 0, freshWeight = 0, freshNames = 0, count = 0, weight = 0, labels = 0
+    let freshTopics = 0, topicCount = 0, freshWeak = 0, fragments = 0
+    for (const term of hits) {
+      const added = !covered.has(term)
+      if (full.has(term)) {
+        const value = weights?.get(term) ?? 1
+        count++
+        weight += value
+        if (added) {
+          fresh++
+          freshWeight += value
+        }
+      } else if (names.has(term)) {
+        labels++
+        if (added) freshNames++
+      } else if (topic.has(term)) {
+        topicCount++
+        if (added) freshTopics++
+      } else {
+        fragments++
+        if (added) freshWeak++
+      }
+    }
+    return [fresh, freshWeight, freshNames, count, weight, labels, freshTopics, topicCount, freshWeak, fragments]
+  }
+  return { terms, rank }
+}
+
+/** Compare two lexicographic window ranks. Positive means the left window has better evidence. */
+export function compareWindowScores(left, right) {
+  if (!right) return 1
+  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return left[i] - right[i]
+  return 0
+}
+
+/** Cache source offsets only. Shared messages can require a different window for every task. */
+export function associationPreview(hit, policy, covered, cache) {
+  const { text, rowid, matchedTerms } = hit
+  if (text.length <= previewLimit) return text
+  let spans = cache?.get(rowid)
+  if (!spans) {
+    spans = historyTermSpans(text, matchedTerms, true)
+    cache?.set(rowid, spans)
+  }
+  let start = previewStart(spans, previewLimit, text.length - previewLimit, terms => policy.rank(terms, covered))
+  if (/[\uDC00-\uDFFF]/u.test(text[start])) start++
+  let end = start + previewLimit
+  if (/[\uDC00-\uDFFF]/u.test(text[end])) end--
+  return text.slice(start, end)
 }

@@ -103,7 +103,7 @@ export async function apply(ctx) {
             cwd: path.join(root, 'workspace'), selection, signal: lifetime.signal,
             budgetMs: options.budgetMs, maxInputChars: options.maxInputChars, maxOutputChars: options.maxOutputChars,
             onSession: observed => { ids = observed } })
-        } catch (error) { failure = { name: error.name, message: error.message, reason: error.reason ?? null } }
+        } catch (error) { failure = { name: error.name, message: error.message, reason: error.reason ?? null, code: error.code, status: error.status, actualChars: error.actualChars } }
         const durationMs = performance.now() - started
         let observed
         try { observed = await measurement(ctx.sessionPersistence, ids.sessionId) }
