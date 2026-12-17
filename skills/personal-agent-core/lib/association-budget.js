@@ -3,6 +3,30 @@ import { associationTerms, compareWindowScores, historyTermSpans } from './fts.j
 
 const size = value => JSON.stringify(value).length
 
+// Keep history hits inline for evidence allocation. Only the four model-visible match fields can be shared.
+function shareLedgerMatches(input) {
+  const groups = new Map()
+  for (const [index, row] of input.candidates.entries()) {
+    if (row.matchedEvidence || !['ledger-text-match', 'objective-equality'].includes(row.entry?.reason)) continue
+    const { matchedTerms, missingTerms, match, relevance, ...identity } = row
+    const key = JSON.stringify({ matchedTerms, missingTerms, match, relevance })
+    const group = groups.get(key) ?? []
+    group.push({ index, identity })
+    groups.set(key, group)
+  }
+  const matchSets = []
+  const candidates = input.candidates.slice()
+  for (const [key, group] of groups) {
+    if (group.length === 1) continue
+    const matchRef = matchSets.length
+    // Each row keeps its identity, so the surrounding commas cancel. Check the matchSets field cost on the full input.
+    if (group.length * (key.length - size({ matchRef })) <= key.length + 1) continue
+    matchSets.push(JSON.parse(key))
+    for (const { index, identity } of group) candidates[index] = { ...identity, matchRef }
+  }
+  return matchSets.length ? { ...input, candidates, matchSets } : input
+}
+
 function excerpt(row, parts) {
   const { summary, matchedEvidence, ...view } = row
   const budget = {}
@@ -166,9 +190,16 @@ function allocation(row, evidenceTerms, weights) {
     unseen: () => remaining().filter(i => i <= 1 && !parts[i]) }
 }
 
-/** Return the full input when it fits, otherwise budget all candidates together, including unread references. */
+/** Keep inputs that fit unchanged. Share repeated ledger details before budgeting summaries and excerpts. */
 export function allocateAssociationInput(input, limit, { evidenceTerms, coverage } = {}) {
-  if (size(input) <= limit) return input
+  const originalSize = size(input)
+  if (originalSize <= limit) return input
+  const shared = shareLedgerMatches(input)
+  if (shared !== input) {
+    const sharedSize = size(shared)
+    if (sharedSize <= limit) return shared
+    if (sharedSize < originalSize) input = shared
+  }
   const queryWeights = coverage?.historyRetrieval?.weighting?.terms
   const weights = queryWeights && new Map(queryWeights.map(({ term, weight }) => [term, weight]))
   const rows = input.candidates.map(row => allocation(row, evidenceTerms, weights))

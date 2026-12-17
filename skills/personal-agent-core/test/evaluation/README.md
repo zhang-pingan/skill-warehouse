@@ -17,6 +17,7 @@ description: 合成历史评测集、生产检索基线、模型探针及可复�
 | [B0 基线报告](docs/baseline-report.md) | 优化前的指标、测量条件、失败及适用范围 |
 | [检索优化验证](docs/retrieval-validation.md) | 第 2 项候选实验、验证和应用记录 |
 | [模型可见结果精简与任务关联预算](docs/model-output-and-association-budget.md) | 已核对多引号点名、共享证据窗口、跨消息互补和补充名称。保留历次实测，正式验收未通过，待独立复核 |
+| [持久任务账本相关性排序修复方案](docs/ledger-task-relevance.md) | 排序、分页及续接保护已复核，含三档合成账本[实测](docs/ledger-task-relevance.md#隔离验收结果)。[关联输入预算返修](docs/ledger-task-relevance.md#关联输入预算返修)已通过受控响应检查，待独立复核 |
 | [任务上下文优化验证](docs/context-validation.md) | 第 3 项候选实验、验证和应用记录 |
 | [确认样本设计](docs/confirmation-design.md) | 独立来源族、样本规划和统计规则 |
 | [结果目录](results/) | 各批次原始输入、输出、审阅、用量及历史对照的源码存档 |

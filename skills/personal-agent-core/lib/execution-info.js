@@ -6,9 +6,10 @@ export function associationCandidateView(candidate) {
   const { candidateId, taskId, sessionTaskId, sessionId, sourceSystem, title, objective, summary, state, historicalState,
     isFallback = false, entry, matchedTerms, missingTerms, match, relevance, matchedEvidence } = candidate
   const history = ['text-match', 'recent-fallback', 'recent-history'].includes(entry?.reason)
-  const ledger = ['objective-equality', 'recent-ledger'].includes(entry?.reason)
+  const ledger = ['objective-equality', 'ledger-text-match', 'recent-ledger'].includes(entry?.reason)
   const view = { candidateId, sessionId, sourceSystem, title, objective, summary, state, historicalState,
-    isFallback, entry, matchedTerms, missingTerms, match }
+    isFallback, entry, matchedTerms, missingTerms }
+  if (match) view.match = Object.fromEntries(Object.entries(match).filter(([, value]) => !Array.isArray(value) || value.length))
   if (candidate.namedByObjective) view.namedByObjective = true
   if (taskId && (taskId !== candidateId || !(ledger || history && sessionTaskId !== candidateId))) view.taskId = taskId
   if (sessionTaskId && (sessionTaskId !== candidateId || !history || taskId)) view.sessionTaskId = sessionTaskId

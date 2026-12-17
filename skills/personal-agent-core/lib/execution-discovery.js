@@ -2,7 +2,8 @@
 import { MemoryProjectScope, taskSourceSystem, taskExecutorRef, executionBindingMatches, historyBindingKey } from './memory-project-scope.js'
 import { executionTargetConflict, observeExecutionTarget } from './execution-scope.js'
 import { parseJson } from './ids.js'
-import { normalizeTaskLabel, searchTerms } from './fts.js'
+import { executionTaskPage } from './ledger-search.js'
+import { compileHistorySearch, normalizeTaskLabel, searchTerms } from './fts.js'
 
 const tokens = text => new Set(String(text ?? '').toLocaleLowerCase().match(/[\p{Script=Han}]|[\p{L}\p{N}_]+/gu) ?? [])
 export function objectiveScore(left, right) {
@@ -119,16 +120,30 @@ export function discoverExecutionTargets(service, args = {}) {
     WHERE link.task_id=t.task_id ${bySession ? 'AND h.session_ref_id=t.executor_ref' : ''}
       AND ${range.executionHistorySql('h',bySession)}
   )` : ''
-  const rows = db.prepare(`${taskExecutors}
-    SELECT t.* FROM targets t LEFT JOIN session_refs s ON s.session_ref_id=t.executor_ref
+  const search = query !== null ? compileHistorySearch(query, quotedNames, args.queryWeights) : null
+  const eligible = `FROM targets t ${sessionId !== null ? 'JOIN session_refs s ON s.session_ref_id=t.executor_ref' : ''}
     WHERE (t.task_state NOT IN ('cancelled','merged') OR t.task_id=?)
     AND ${eligibleLedgerSource} AND ${validLedgerBinding}
     AND (? IS NULL) AND (? IS NULL OR t.task_id=?) AND (? IS NULL OR t.project_id=?)
-    AND (? IS NULL OR s.external_id=?) AND (? IS NULL OR t.executor_system=?)
-    ${linkedHistory}
-    ORDER BY CASE WHEN t.objective=? THEN 0 ELSE 1 END,t.updated_at DESC,t.task_id LIMIT ? OFFSET ?`)
-    .all(...(linkedHistory ? [range.params] : []),taskId,historyId,taskId,taskId,project,project,sessionId,sessionId,system,system,
-      args.objective ?? '',limit + 1,offset)
+    ${sessionId !== null ? 'AND s.external_id=?' : ''} AND (? IS NULL OR t.executor_system=?)
+    ${linkedHistory}`
+  const params = [...(linkedHistory ? [range.params] : []),taskId,historyId,taskId,taskId,project,project,...(sessionId !== null ? [sessionId] : []),system,system]
+  let rows, ledgerHasMore
+  if (search) {
+    const objectives = db.prepare(`${taskExecutors} SELECT t.task_id,t.objective,t.updated_at ${eligible}`)
+    objectives.setReturnArrays(true)
+    const { items, hasMore } = executionTaskPage(objectives.iterate(...params), search, args.objective, offset, limit)
+    ledgerHasMore = hasMore
+    rows = db.prepare(`${taskExecutors} SELECT t.task_id,t.objective,t.project_id,t.task_state,t.executor_system
+      FROM json_each(?) page JOIN targets t ON t.task_id=page.value ORDER BY CAST(page.key AS INTEGER)`)
+      .all(JSON.stringify(items.map(item => item.id)))
+    for (const [index, row] of rows.entries()) row.textMatch = items[index].textMatch
+  } else {
+    rows = db.prepare(`${taskExecutors} SELECT t.* ${eligible}
+      ORDER BY CASE WHEN t.objective=? THEN 0 ELSE 1 END,t.updated_at DESC,t.task_id LIMIT ? OFFSET ?`)
+      .all(...params, args.objective ?? '',limit + 1,offset)
+    ledgerHasMore = rows.length > limit
+  }
   const candidates = new Map()
   const conflict = { blocked:true, code:'EXECUTION_SCOPE_CONFLICT', reason:'指定的任务、历史目标或原生会话与项目、来源或其他身份冲突，请核对后重新选择。' }
   const task = taskId && db.prepare(`${taskExecutors} SELECT t.*, ${validLedgerBinding} AS valid_binding FROM targets t WHERE t.task_id=?`).get(taskId)
@@ -160,18 +175,18 @@ export function discoverExecutionTargets(service, args = {}) {
   }
   for (const row of rows.slice(0,limit)) {
     const score = taskId === row.task_id ? 1 : objectiveScore(args.objective,row.objective)
-    const entryReason = taskId || sessionId ? 'explicit-id' : row.objective === args.objective ? 'objective-equality' : 'recent-ledger'
+    const entryReason = taskId || sessionId ? 'explicit-id' : row.objective === args.objective ? 'objective-equality' : row.textMatch ? 'ledger-text-match' : 'recent-ledger'
     const candidate = attach({ candidateId: row.task_id, taskId: row.task_id, projectId: row.project_id, objective: row.objective,
       state: row.task_state, sourceSystem: row.executor_system, objectiveSimilarity: score,
       sources: [{ type: 'ledger', taskId: row.task_id }],
-      entry: { reason: entryReason }, isFallback: entryReason === 'recent-ledger',
-      objectiveCompatible: !!taskId || score >= service.config.routeResumeThreshold }, sourceFor(row.task_id))
+      ...row.textMatch, entry: { reason: entryReason }, isFallback: entryReason === 'recent-ledger',
+      objectiveCompatible: !!taskId || score >= service.config.routeResumeThreshold }, row.executor_system && sourceFor(row.task_id))
     candidates.set(candidate.candidateId,candidate)
   }
   const history = query !== null
     ? service.ledger.history.list({
-        query, queryWeights: args.queryWeights, rawSearch: true, _executionScope: true, limit, offset, _window: limit, sourceSystem: system, projectId: project, _executionNames: quotedNames ?? [], _includeMatchedIds: true,
-      })
+        query, rawSearch: true, _executionScope: true, limit, offset, _window: limit, sourceSystem: system, projectId: project, _includeMatchedIds: true,
+      }, search)
     : null
   const ranked = history && new Map(history.records.map((record, index) => [record.id, { record, index }]))
   const historySelect = `SELECT h.*,s.system,s.external_id,s.cwd,s.source_kind,s.native_status,l.task_id,p.project_id
@@ -257,13 +272,13 @@ export function discoverExecutionTargets(service, args = {}) {
     JOIN tasks owner_task ON owner_task.task_id=l.task_id
     WHERE (h.goal=? OR h.title=? OR owner_task.objective=?) AND ${range.executionHistorySql('h',true)}
       AND NOT (${range.executionHistorySql('h')}) LIMIT 1`).get(range.params,args.objective,args.objective,args.objective)) identityConflict=conflict
-  const truncated = rows.length > limit || (history ? history.scopeTotal > offset + limit : historical.length > limit)
+  const truncated = ledgerHasMore || (history ? history.scopeTotal > offset + limit : historical.length > limit)
   const coverage = { ...service.ledger.history.coverage({projectId:project,sourceSystem:system}), candidateLimit:limit,offset, truncated,
     candidateRangeComplete: offset === 0 && !truncated,
     supplementary:history?.supplementary ?? [], supplementaryTotal: history?.supplementaryTotal ?? 0,
     supplementaryHasMore: history?.supplementaryHasMore ?? false,
     nextOffset: truncated || history?.supplementaryHasMore ? offset + limit : null,
-    lanes: { ledger: { returned:Math.min(rows.length,limit),hasMore:rows.length>limit,nextOffset:rows.length>limit?offset+limit:null },
+    lanes: { ledger: { returned:Math.min(rows.length,limit),hasMore:ledgerHasMore,nextOffset:ledgerHasMore?offset+limit:null },
       matches: history?.taskPage ?? null,
       fallback: history ? { total:history.scopeTotal-history.total,returned:historical.filter(row=>!ranked.has(row.session_task_id)).length,
         offset:Math.max(0,offset-history.total),hasMore:history.scopeTotal>offset+limit,nextOffset:history.scopeTotal>offset+limit?offset+limit:null } : null,
@@ -274,7 +289,9 @@ export function discoverExecutionTargets(service, args = {}) {
     const aRank = ranked?.get(a.sessionTaskId)?.index ?? Number.MAX_SAFE_INTEGER
     const bRank = ranked?.get(b.sessionTaskId)?.index ?? Number.MAX_SAFE_INTEGER
     return aRank - bRank || Number(b.entry.reason === 'recent-fallback') - Number(a.entry.reason === 'recent-fallback') ||
-      (a.entry.reason === 'recent-fallback' && b.entry.reason === 'recent-fallback' ? fallbackOrder.get(a.sessionTaskId) - fallbackOrder.get(b.sessionTaskId) : 0) || b.objectiveSimilarity - a.objectiveSimilarity || a.candidateId.localeCompare(b.candidateId)
+      (a.entry.reason === 'recent-fallback' && b.entry.reason === 'recent-fallback' ? fallbackOrder.get(a.sessionTaskId) - fallbackOrder.get(b.sessionTaskId) : 0) ||
+      // Stable sort retains the ledger page's retrieval order for text discovery.
+      (search ? 0 : b.objectiveSimilarity - a.objectiveSimilarity || a.candidateId.localeCompare(b.candidateId))
   }), coverage }
   if (identityConflict) Object.assign(result,identityConflict,{candidates:[]})
   else result.candidates = result.candidates.map(target => observeExecutionTarget(db,target))

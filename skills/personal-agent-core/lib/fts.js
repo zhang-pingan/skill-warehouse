@@ -85,9 +85,17 @@ export function matchedSearchTerms(text, terms) {
   })
 }
 
+/** Require pre-normalized strict terms without repeating Unicode normalization. */
+export function matchesNormalizedSearchTerms(value, terms) {
+  const normalized = terms.map(term => term.toLocaleLowerCase())
+  if (!normalized.length || !normalized.every(term => value.includes(term))) return false
+  let words
+  return normalized.every(term => substringTerm.test(term) || (words ??= new Set(value.match(wordPattern) ?? [])).has(term))
+}
+
 /** Require every normalized query term in one text fragment. */
 export function matchesSearchTerms(text, terms) {
-  return terms.length > 0 && matchedSearchTerms(text, terms).length === terms.length
+  return matchesNormalizedSearchTerms(normalizeSearchText(text), terms)
 }
 
 /** Compile alternative strict term groups for one pass over each history record. */
@@ -189,14 +197,24 @@ export function resolveQueryWeights(query, input) {
   return terms.map(term => ({ term, weight: supplied.get(term) ?? 1 }))
 }
 
-/** Compile evidence matching and per-task relevance for execution discovery. */
+/** Compare text relevance before applying the owning task list's time and identity order. */
+export function compareTaskRelevance(first, second) {
+  return second.explicitCount - first.explicitCount || second.queryExact - first.queryExact || second.queryPhrase - first.queryPhrase ||
+    second.supplementalCount - first.supplementalCount || (second.queryWeight ?? 0) - (first.queryWeight ?? 0) ||
+    second.metadataCount - first.metadataCount || second.fragmentScore - first.fragmentScore ||
+    second.localCoverage - first.localCoverage || (first.localWidth === second.localWidth ? 0 : first.localWidth - second.localWidth)
+}
+
+/** Compile one lexical policy for historical tasks and independent ledger objectives. */
 export function compileHistorySearch(query, names = [], queryWeights) {
   const search = compileLexicalSearch(query, names, requestTopicTerms(query))
   const weights = resolveQueryWeights(query, queryWeights)
   const normalizedQuery = normalizeTaskLabel(query)
   const phrase = new RegExp(historyPhrase(normalizedQuery).pattern, 'u')
   const matchesQueryPhrase = (text, normalized = false) => phrase.test(normalized ? text : normalizeSearchText(text))
-  return { ...search, ...(weights ? { queryWeights: weights } : {}), matchesQueryPhrase, localRank: compileHistoryMatchRank(query, search.fullTerms),
+  return { ...search, normalizedQuery, hasNames: names.length > 0, ...(weights ? { queryWeights: weights } : {}), matchesQueryPhrase, localRank: compileHistoryMatchRank(query, search.fullTerms),
+    accepts: rank => rank.explicitCount > 0 || rank.supplementalCount > 0 || search.minimum !== null && rank.weakCount >= search.minimum,
+    queryWeight: terms => weights?.reduce((sum, { term, weight }) => sum + (terms.has(term) ? weight : 0), 0),
     rank(row, matched, metadataTerms) {
       return { ...search.rank(row, matched, metadataTerms),
         queryExact: Number([row.title, row.goal].some(value => normalizeTaskLabel(value) === normalizedQuery)),

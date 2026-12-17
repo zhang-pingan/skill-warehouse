@@ -3,10 +3,11 @@ import { backgroundLanguage } from './session-history.js'
 import { extractionInputs } from './memory-extraction-input.js'
 import { AnalysisOutputError, analysisFailure } from './managed-analysis.js'
 import { cleanText, nowIso, parseJson, sha256, stableId } from './ids.js'
-import { completeSearchTerms, searchTerms, matchedSearchTerms, matchesSearchTerms, resolveQueryWeights, normalizeTaskLabel, compileHistoryPreviewPhrase } from './fts.js'
+import { completeSearchTerms, searchTerms, matchedSearchTerms, matchesSearchTerms, compileHistorySearch, normalizeTaskLabel, compileHistoryPreviewPhrase } from './fts.js'
 import { refreshMemorySearchIndex } from './memory-search-index.js'
 import { MemoryProjectScope } from './memory-project-scope.js'
 import { readEvidenceContext } from './evidence-context.js'
+import { memoryTaskPage } from './ledger-search.js'
 import { recallMemories } from './memory-recall.js'
 
 const entityTypes = new Set(['user','project','repository','person','tool','task','session','artifact','other'])
@@ -435,7 +436,7 @@ export class MemorySystem {
   search(query, { queryWeights, limit, offset = 0, memoryOffset = 0, includeCandidates = false, includeHistory = true, state = null, sourceSystem = null, entityId = null, from = null, to = null, asOf = null, projectId = null } = {}) {
     const text = cleanText(query, 500)
     if (!text) throw new Error('Memory query is required')
-    const directWeights = resolveQueryWeights(text, queryWeights)
+    const search = compileHistorySearch(text, [], queryWeights)
     if (!Number.isSafeInteger(memoryOffset) || memoryOffset < 0) throw new TypeError('memoryOffset must be a nonnegative safe integer')
     const { memorySearchDefaultLimit, memorySearchMaxLimit } = this.service.config
     const count = Math.min(memorySearchMaxLimit, Math.max(1, Number.isSafeInteger(limit) ? limit : memorySearchDefaultLimit))
@@ -447,10 +448,10 @@ export class MemorySystem {
     const historical = asOf !== null
     const currentTime = historical ? validity(asOf, null)[0] : nowIso(this.service.ledger.clock)
     const history = includeHistory
-      ? this.service.ledger.history.list({query:text,queryWeights,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_matchPreviews:true,_matchedTasks:true})
+      ? this.service.ledger.history.list({query:text,queryWeights,rawSearch:true,limit:count,offset,projectId,sourceSystem,entityId,from,to,_matchPreviews:true,_matchedTasks:true}, search)
       : {records:[],supplementary:[],coverage:this.service.ledger.history.coverage({projectId,sourceSystem})}
     const recall = recallMemories(this, text, { count, memoryOffset, includeHistory, history, includeCandidates, state, historical, at: currentTime,
-      project, sourceSystem, entityId, from, to, queryWeights: directWeights, explanationChars: this.service.config.memoryContextOutputChars })
+      project, sourceSystem, entityId, from, to, queryWeights: search.queryWeights, explanationChars: this.service.config.memoryContextOutputChars })
     const entityClauses = terms.map(() => '(e.canonical_name LIKE ? ESCAPE \'\\\' OR a.alias LIKE ? ESCAPE \'\\\')')
     const entityParams = terms.flatMap(term => { const pattern = `%${term.replace(/[\\%_]/gu, '\\$&')}%`; return [pattern, pattern] })
     if (!includeCandidates) entityClauses.push("e.entity_state IN ('confirmed','user-stated')")
@@ -515,7 +516,7 @@ export class MemorySystem {
       if (relationRows.length === count) break
     }
     const experiences = history.supplementary
-    return { query: text, sessionTasks: history.records, historyRetrieval: history.historyRetrieval ?? null, historyPage:{tasks:history.taskPage ?? null,supplementary:history.supplementaryPage ?? null,offset,nextOffset:offset+count,hasMore:!!(history.hasMore||history.supplementaryHasMore),total:history.total??0,supplementaryTotal:history.supplementaryTotal??0}, coverage: history.coverage, ...recall, entities: entityRows, relations: relationRows, experiences, tasks: this.findTasks(text, count, { projectId, entityId, from, to, sourceSystem }) }
+    return { query: text, sessionTasks: history.records, historyRetrieval: history.historyRetrieval ?? null, historyPage:{tasks:history.taskPage ?? null,supplementary:history.supplementaryPage ?? null,offset,nextOffset:offset+count,hasMore:!!(history.hasMore||history.supplementaryHasMore),total:history.total??0,supplementaryTotal:history.supplementaryTotal??0}, coverage: history.coverage, ...recall, entities: entityRows, relations: relationRows, experiences, tasks: this.findTasks(text, count, { projectId, entityId, from, to, sourceSystem }, search) }
   }
 
   memoryApplies(row, { includeCandidates = false, at, historical = false }) {
@@ -566,19 +567,23 @@ export class MemorySystem {
     return true
   }
 
-  findTasks(query, limit, { projectId = null, entityId = null, from = null, to = null, sourceSystem = null } = {}) {
+  /** Strict ledger results share the query's phrase matcher, independently of history and memory offsets. */
+  findTasks(query, limit, { projectId = null, entityId = null, from = null, to = null, sourceSystem = null } = {}, search = compileHistorySearch(query)) {
     const terms = searchTerms(query)
     if (!terms.length) return []
     const scope = new MemoryProjectScope(this.db,projectId,sourceSystem)
     if (entityId && !scope.has('entity',entityId)) return []
-    return this.db.prepare(`SELECT t.task_id,t.objective,t.task_state,t.created_at,t.updated_at,t.completed_at FROM tasks t
+    const statement = this.db.prepare(`SELECT t.task_id,t.objective,t.updated_at FROM tasks t
       WHERE ${scope.taskSql('t')} ${entityId ? 'AND '+scope.entityEdgeSql('task','t.task_id') : ''}
         AND (${terms.map(() => "t.objective LIKE ? ESCAPE '\\'").join(' AND ')})
-        AND (? IS NULL OR t.created_at>=?) AND (? IS NULL OR t.created_at<=?)
-      ORDER BY t.updated_at DESC,t.task_id`)
-      .all(scope.params,...(entityId ? [entityId,entityId] : []),
-        ...terms.map(term => `%${term.replace(/[\\%_]/gu, '\\$&')}%`),from,from,to,to)
-      .filter(row => matchesSearchTerms(row.objective, terms)).slice(0, limit)
+        AND (? IS NULL OR t.created_at>=?) AND (? IS NULL OR t.created_at<=?)`)
+    statement.setReturnArrays(true)
+    const rows = statement.iterate(scope.params,...(entityId ? [entityId,entityId] : []),
+      ...terms.map(term => `%${term.replace(/[\\%_]/gu, '\\$&')}%`),from,from,to,to)
+    const ids = memoryTaskPage(rows, search, terms, limit)
+    if (!ids.length) return []
+    return this.db.prepare(`SELECT t.task_id,t.objective,t.task_state,t.created_at,t.updated_at,t.completed_at
+      FROM json_each(?) page JOIN tasks t ON t.task_id=page.value ORDER BY CAST(page.key AS INTEGER)`).all(JSON.stringify(ids))
       .map(row => ({ id: row.task_id, objective: row.objective, state: row.task_state, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at }))
   }
 

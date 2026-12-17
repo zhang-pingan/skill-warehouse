@@ -51,6 +51,8 @@ async function resolveIntent(service, args, { agent, signal, preview }, recordDi
   }
   const explicit = !!(args.taskId || args.sessionTaskId || args.sessionId)
   const qualified = discovery.candidates.filter(item=> explicit || item.objectiveCompatible && executionConfidence(item) >= service.config.routeResumeThreshold)
+  // A lexical page can present a weaker objective first. Compare the two strongest eligible objectives without reordering discovery.
+  if (!explicit && discovery.association?.status === 'not-run') qualified.sort((a,b) => b.objectiveSimilarity - a.objectiveSimilarity)
   if (qualified.length > 1 && (explicit || executionConfidence(qualified[0])-executionConfidence(qualified[1]) < service.config.routeAmbiguityGap)) {
     return { clarificationRequired:true,code:'EXECUTION_TARGET_AMBIGUOUS',candidates:qualified.slice(0,3),coverage:discovery.coverage,reason:'多个工作目标符合请求，请指定 taskId 或 sessionTaskId。' }
   }

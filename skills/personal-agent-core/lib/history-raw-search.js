@@ -1,3 +1,5 @@
+import { RankedPage } from './ranked-page.js'
+
 /** Raw-message relevance and bounded prefix selection within one query snapshot. */
 export function compileRawRelevance(search, weighted, strictOnly = false) {
   const weights = weighted && search.queryWeights ? new Map(search.queryWeights.map(({ term, weight }) => [term, weight])) : null
@@ -33,33 +35,7 @@ export function compareRawRelevance(a, b) {
     (!left.literal && (right.coverage - left.coverage || (left.width === right.width ? 0 : left.width - right.width))) || a.order - b.order
 }
 
-/** Keep the best prefix in a max-heap; count and read eligibility are owned by the caller. */
-export class RawResultPage {
-  constructor(end) { this.end = end; this.heap = [] }
-  add(item) {
-    const heap = this.heap
-    if (!this.end) return
-    if (heap.length < this.end) {
-      heap.push(item)
-      let at = heap.length - 1
-      while (at) {
-        const parent = (at - 1) >>> 1
-        if (compareRawRelevance(heap[at], heap[parent]) <= 0) break
-        ;[heap[at], heap[parent]] = [heap[parent], heap[at]]
-        at = parent
-      }
-      return
-    }
-    if (compareRawRelevance(item, heap[0]) >= 0) return
-    heap[0] = item
-    let at = 0
-    while (at * 2 + 1 < heap.length) {
-      let child = at * 2 + 1
-      if (child + 1 < heap.length && compareRawRelevance(heap[child + 1], heap[child]) > 0) child++
-      if (compareRawRelevance(heap[child], heap[at]) <= 0) break
-      ;[heap[at], heap[child]] = [heap[child], heap[at]]
-      at = child
-    }
-  }
-  page(start) { return this.heap.sort(compareRawRelevance).slice(start) }
+/** Apply the raw-message ordering to a bounded prefix. */
+export class RawResultPage extends RankedPage {
+  constructor(end) { super(end, compareRawRelevance) }
 }
